@@ -47,32 +47,55 @@ function setup(overrides = {}) {
 }
 const draft = (f, user = 'hr-1') => f.gas.jobMatchDraft_(f.gas.jobMatchKey_(user));
 
-test('job match lists evidence-backed and to-confirm requirements with three AI calls and no score', () => {
+test('job match shows a checklist, unmentioned items with questions, verified quotes, and no score', () => {
   const f = setup();
   const prompt = f.send('職缺對照');
   assert.match(prompt[0].text, /貼上職缺內容/); assert.equal(prompt[0].quickReply.items[0].action.data, 'job:cancel');
   assert(draft(f));
-  const before = ai(f.state.calls).length, writes = f.state.documentWrites;
+  const before = ai(f.state.calls).length;
   const messages = f.send(posting);
   assert.equal(ai(f.state.calls).length - before, 3, 'extract + batch embedding + assessment');
-  assert.match(messages[0].text, /1 項有履歷依據、3 項待確認/);
-  assert.match(messages[0].text, /履歷沒寫到，不代表本人不具備/);
-  const card = messages[1], raw = JSON.stringify(card);
-  assert.equal(card.type, 'flex'); assert.equal(card.contents.type, 'carousel'); assert.equal(card.contents.contents.length, 4);
-  assert.match(raw, /依據：工作經歷/);
-  assert.match(raw, /已略過 2 項與職務無關的條件/, 'model-skipped plus program-filtered age requirement');
+  assert.equal(messages.length, 1, 'one carousel, no duplicated summary text');
+  assert(!messages.some(m => m.type === 'sticker'), 'posting words such as interview never add a contact sticker');
+  const card = messages[0], raw = JSON.stringify(card), [overview, pending, written] = card.contents.contents;
+  assert.equal(card.type, 'flex'); assert.equal(card.contents.contents.length, 3);
+  assert.match(JSON.stringify(overview), /職缺對照・1 \/ 3/);
+  assert.match(JSON.stringify(overview), /履歷有寫 1.*履歷未提及 3/);
+  for (const item of ['熟悉 Python 自動化', '具 LINE Bot 開發經驗', '熟悉 Java', '英文溝通能力佳（加分）']) assert(JSON.stringify(overview).includes(item), item);
+  assert.match(JSON.stringify(overview), /非第三方驗證/);
+  assert.match(JSON.stringify(overview), /已略過 2 項與職務無關的條件/, 'model-skipped plus program-filtered age requirement');
+  assert.match(JSON.stringify(overview), /已將 3 項未提及的條件轉給履歷主人/);
+  const buttons = JSON.stringify(overview.footer);
+  for (const data of ['invite:start', 'job:start', 'nav:home']) assert(buttons.includes(data), data);
+  assert.match(JSON.stringify(pending), /履歷未提及・面談可以問・2 \/ 3/);
+  assert.match(JSON.stringify(pending), /Q：請分享與「英文溝通能力佳」相關的經驗或作品/);
+  assert.match(JSON.stringify(pending), /Q：是否有 Java 專案經驗/);
+  assert.match(JSON.stringify(written), /履歷有寫・3 \/ 3/);
+  assert.match(JSON.stringify(written), /「使用 Python 撰寫資料清理與報表自動化腳本」/, 'verified resume quote, not an AI paraphrase');
+  assert.match(JSON.stringify(written), /出處：工作經歷/);
   assert(!raw.includes('25 歲'), 'age requirement is never compared');
   assert(!raw.includes('十萬人'), 'fabricated quote is not shown');
-  assert(!/不具備 Java|分數|%|匹配度|相似度/.test(raw));
-  assert.match(raw, /建議問：請分享與「英文溝通能力佳」相關的經驗或作品/);
-  assert.match(raw, /建議問：是否有 Java 專案經驗/);
-  const footer = card.contents.contents.at(-1).footer.contents.map(b => b.action.data);
-  assert.deepEqual(footer, ['invite:start', 'job:start', 'nav:home']);
+  assert(!/不具備 Java|分數|%|匹配度|相似度|契合/.test(raw));
   assert.equal(draft(f), null, 'draft ends after a completed analysis');
-  assert.equal(f.state.documentWrites, writes, 'job postings never enter the unanswered-question section');
-  const stored = JSON.stringify([[...f.state.properties.entries()], [...f.state.files.values()].map(file => file.content), f.state.text]);
-  assert(!stored.includes('青禾科技'), 'posting text is not persisted');
   assert(!JSON.stringify([...f.state.cache.keys()]).includes('hr-1'), 'cache keys never contain the raw userId');
+});
+
+test('only unmentioned requirement names go to the owner feedback table, counted across postings', () => {
+  const f = setup(); f.send('職缺對照'); f.send(posting);
+  assert.match(f.state.text, /職缺條件：熟悉 Java/); assert.match(f.state.text, /職缺條件：具 LINE Bot 開發經驗/);
+  assert(!f.state.text.includes('職缺條件：熟悉 Python'), 'requirements the resume mentions are not recorded');
+  for (const secret of ['青禾科技', '年齡', 'Q：', '是否有 Java 專案經驗']) assert(!f.state.text.includes(secret), secret);
+  const stored = JSON.stringify([[...f.state.properties.entries()], [...f.state.files.values()].map(file => file.content)]);
+  assert(!stored.includes('青禾科技'), 'posting text is not persisted anywhere else');
+  assert.equal(f.gas.readPublicSource_(f.gas.config_()).chunks.some(c => c.text.includes('職缺條件')), false, 'feedback never becomes RAG evidence');
+  f.send('職缺對照'); f.send(posting);
+  assert.match(f.state.text, /職缺條件：熟悉 Java[\s\S]*?次數：2/);
+});
+
+test('a feedback write failure never blocks the job match result', () => {
+  const f = setup(); f.state.documentWriteError = true; f.send('職缺對照');
+  const raw = JSON.stringify(f.send(posting));
+  assert.match(raw, /履歷未提及 3/); assert(!raw.includes('轉給履歷主人'));
 });
 
 test('cancel, home and invitation exit job mode without AI calls; next text is a normal question', () => {
@@ -121,7 +144,7 @@ test('a LINE reply failure replays the finished result without repeating AI call
   assert.throws(() => f.send(posting, { id: 'retry-job' }), /LINE_HTTP_500/);
   const after = ai(f.state.calls).length; fail = false;
   const messages = f.send(posting, { id: 'retry-job' });
-  assert.equal(ai(f.state.calls).length, after); assert.equal(messages[1].type, 'flex');
+  assert.equal(ai(f.state.calls).length, after); assert.equal(messages[0].type, 'flex');
 });
 
 test('Gemini errors keep the draft so the visitor can retry; no requirements gives a clear message', () => {

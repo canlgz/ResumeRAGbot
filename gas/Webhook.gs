@@ -117,7 +117,7 @@ function handleEvent_(event, cfg) {
   if (claim === 'busy') throw new Error('EVENT_BUSY');
   try {
     MESSAGE_TOPICS_ = [];
-    var messages, conversation = null, social = null, dialogueIntent = 'neutral', startedAt = Date.now();
+    var messages, conversation = null, social = null, jobMatched = false, dialogueIntent = 'neutral', startedAt = Date.now();
     var text = event.type === 'message' && event.message && event.message.type === 'text' ? event.message.text : '';
     if (event.type === 'postback') text = event.postback && event.postback.data || '';
     text = typeof text === 'string' ? text.trim() : '';
@@ -130,7 +130,7 @@ function handleEvent_(event, cfg) {
       } catch (_) { MESSAGE_TOPICS_ = []; }
     }
     if (!cfg.enabled) messages = [textMessage_('履歷助理目前暫停服務，請稍後再試。')];
-    else if ((messages = handleJobMatch_(event, text, cfg, prepared))) { /* v3 職缺對照：職缺內容不進一般問答或待補充區。 */ }
+    else if ((messages = handleJobMatch_(event, text, cfg, prepared))) { jobMatched = true; /* v3 職缺對照：職缺內容不進一般問答。 */ }
     else if ((messages = handleContact_(event, text, cfg, prepared))) { /* 聯繫與邀約不經 RAG。 */ }
     else if (/^(清除對話|重新開始|reset)$/i.test(text)) {
       clearConversation_(event.source.userId);
@@ -176,7 +176,8 @@ function handleEvent_(event, cfg) {
     }
     // 先有正確的內容／操作結果，再決定貼圖；錯誤、草稿及首頁不因裝飾多加一張。
     if (conversation) dialogueIntent = dialogueStickerIntent_(text, conversation);
-    else if (cfg.enabled && messages[0] && messages[0].type === 'flex' && (text === 'nav:contact' || contactIntent_(text))) dialogueIntent = 'contact';
+    // 職缺全文可能含「邀請面試」等字樣，不能因此替對照結果加上聯繫貼圖。
+    else if (cfg.enabled && !jobMatched && messages[0] && messages[0].type === 'flex' && (text === 'nav:contact' || contactIntent_(text))) dialogueIntent = 'contact';
     else if (messages[0] && /^邀約已存入/.test(messages[0].text || '')) dialogueIntent = 'invitation_received';
     var sticker = contextualSticker_(messages, dialogueIntent, event.source.userId);
     if (sticker) messages = messages.concat([sticker]);
