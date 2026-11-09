@@ -4,7 +4,8 @@
  * 每次對照固定三次 Gemini 呼叫：抽條件、批次向量化、逐項判斷；引用一律再用 quoteSource_ 核對原文。
  * 設計原則：
  * - 履歷沒寫到不代表本人不具備，因此只分「履歷有寫／履歷未提及」，不打分數、不做相似度排名。
- * - 「履歷有寫」只代表求職者本人的公開履歷有記載，卡片會註明非第三方驗證，並附原文讓人資自行判斷。
+ * - 沿用 v2 以第一人稱代表本人說話；「寫過」只代表本人的公開履歷有記載，卡片會註明非第三方驗證，並附原文讓人資自行判斷。
+ * - 「問我這項」是 LINE message action，送出一般問題，由 v2 問答與引用驗證接續回答。
  * - 年齡、性別、婚育、外貌、籍貫、宗教等與職務無關的條件不抽取、不比對。
  * - 職缺全文、公司名稱與面談問題不寫入 Google 文件；只有「履歷未提及」的條件名稱會寫入待補充區，提醒主人補充。
  */
@@ -36,7 +37,7 @@ function jobMatchQuickReply_() {
 
 function jobMatchPrompt_() {
   var message = textMessage_('📋 職缺對照\n請直接貼上職缺內容（' + JOB_MATCH_LIMITS_.minLength + '–' + JOB_MATCH_LIMITS_.maxLength +
-    ' 字），例如職稱、工作內容、必要條件與加分條件。\n\n我會逐項對照求職者的公開履歷：履歷有寫的附上原文，未提及的提出建議面談問題。結果不是評分，也不代表錄取判斷。\n\n職缺內容會送至 Google Gemini 分析，只用於這次對照、不會保存；只有履歷未提及的條件名稱會轉給履歷主人參考。30 分鐘內有效，輸入「取消」可離開。');
+    ' 字），例如職稱、工作內容、必要條件與加分條件。\n\n我會逐項對照我的公開履歷：寫過的附上履歷原文，沒寫到的列出你可以當面問我的問題。這不是評分，也不是錄取判斷。\n\n職缺內容會送至 Google Gemini 分析，只用於這次對照、不會保存；只有我履歷沒寫到的條件名稱會記下來，方便我之後補充。30 分鐘內有效，輸入「取消」可離開。');
   message.quickReply = jobMatchQuickReply_();
   return [message];
 }
@@ -108,7 +109,20 @@ function handleJobMatch_(event, text, cfg, prepared) {
   // 只把「履歷未提及」的條件名稱回饋給履歷主人；職缺全文、公司名稱與面談問題不寫入文件。
   result.recorded = recordJobMatchGaps_(result.results.filter(function (r) { return r.status !== 'supported'; })
     .map(function (r) { return r.requirement; }), cfg);
-  return remember(jobMatchMessages_(result));
+  var messages = jobMatchMessages_(result);
+  // 依據來自作品圖片時，附上 v2 的作品圖文卡（最多 5 則訊息，留一則給貼圖）。
+  try {
+    var keys = Array.from(new Set([].concat.apply([], result.results.map(function (r) { return r.imageKeys || []; }))));
+    if (keys.length) {
+      var works = portfolioMessage_(portfolioEntries_(result.index, result.source, cfg, keys));
+      if (works) messages.push(works);
+    }
+  } catch (error) { safeLog_(errorCode_(error)); }
+  remember(messages);
+  // 多數條件履歷都寫過時，用 v2 的「能力評估」貼圖；重送時沿用快取結果、不再加貼圖。
+  var supportedCount = result.results.filter(function (r) { return r.status === 'supported'; }).length;
+  if (supportedCount && supportedCount * 2 >= result.results.length) messages.jobIntent = 'capability';
+  return messages;
 }
 
 /**
@@ -178,7 +192,7 @@ function analyzeJobPosting_(posting, cfg, prepared) {
   var results = validateJobAssessment_(assessed, extracted.requirements, evidence);
   // 分析期間履歷被修改時，不送出依據舊內容的結果。
   if (readPublicSource_(cfg).fingerprint !== index.fingerprint) return { status: 'stale', message: '履歷資料正在等待同步，請稍後再對照。' };
-  return { status: 'done', title: extracted.title, skipped: extracted.skipped, results: results };
+  return { status: 'done', title: extracted.title, skipped: extracted.skipped, results: results, index: index, source: source };
 }
 
 function jobGeminiJson_(instructions, payload, schema, cfg, maxTokens) {
@@ -243,7 +257,7 @@ function assessJobRequirements_(extracted, evidence, cfg) {
     '相近但不相同的經驗（例如要求 Java 但履歷只寫 Python）、只有間接推論、或找不到依據時，一律 status=to_confirm，evidence=[]。',
     '履歷沒有寫到不代表本人不具備。不得寫「不符合」「不具備」「缺乏」「沒有能力」等否定判斷，也不評分、不排名、不推論錄取與否。',
     'supported 的 explanation 用一句話說明履歷中的對應經驗，40 字以內，不加來源編號。',
-    'to_confirm 的 explanation 用一句中性的話說明「公開履歷未提及」或「履歷提及相近經驗」，interviewQuestion 提出一題開放式、與工作相關的面談問題，40 字以內，不詢問私人或與職務無關的事。',
+    'to_confirm 的 explanation 以履歷主人第一人稱、一句中性的話說明，例如「履歷裡沒有寫到這項」或「履歷寫過相近的 Python 經驗」。interviewQuestion 是人資可以直接問本人的一題開放式、與工作相關的問題，用「你」稱呼本人，40 字以內，不詢問私人或與職務無關的事。',
     'supported 也可以提供 interviewQuestion，用來深入了解該經驗；沒有就留空字串。'
   ].join('\n');
   var schema = { type: 'OBJECT', properties: { results: { type: 'ARRAY', items: { type: 'OBJECT', properties: {
@@ -270,7 +284,7 @@ function validateJobAssessment_(assessed, requirements, evidence) {
     var question = clip_(item.interviewQuestion, JOB_MATCH_LIMITS_.questionLength);
     if (/https?:\/\//.test(question) || negative.test(question)) question = '';
     var fallback = { id: requirement.id, kind: requirement.kind, requirement: requirement.text, status: 'to_confirm',
-      explanation: '公開履歷未提及這項條件，建議面談時確認。',
+      explanation: '履歷裡沒有寫到這項。',
       question: question || '請分享與「' + requirement.text + '」相關的經驗或作品。', sources: [] };
     if (item.status !== 'supported') {
       var note = clip_(item.explanation, JOB_MATCH_LIMITS_.explanationLength);
@@ -286,13 +300,14 @@ function validateJobAssessment_(assessed, requirements, evidence) {
     var quote = clip_(item.evidence[0].quote, 200), shown = Array.from(quote);
     return { id: requirement.id, kind: requirement.kind, requirement: requirement.text, status: 'supported', explanation: explanation,
       question: question, quote: shown.length > 48 ? shown.slice(0, 48).join('') + '…' : quote,
-      sources: Array.from(new Set(hits.map(function (hit) { return hit.section; }))) };
+      sources: Array.from(new Set(hits.map(function (hit) { return hit.section; }))),
+      imageKeys: Array.from(new Set(hits.map(function (hit) { return hit.imageKey; }).filter(Boolean))) };
   });
 }
 
 /**
- * 組成結果：一組 Flex carousel，依序為總覽（條件清單＋按鈕）、履歷未提及（面談問題）、履歷有寫（附原文）。
- * 用語刻意保守：「履歷有寫」只代表求職者自己的公開履歷有記載，不是第三方驗證。
+ * 組成結果：一組 Flex carousel，依序為總覽（條件清單＋按鈕）、想當面補充的（面談問題）、我履歷寫過的（附原文與「問我這項」）。
+ * 沿用 v2 以第一人稱代表履歷主人說話；同時誠實說明這是本人提供的履歷，不是第三方驗證。
  */
 function jobMatchMessages_(result) {
   var supported = result.results.filter(function (r) { return r.status === 'supported'; });
@@ -323,41 +338,47 @@ function jobMatchMessages_(result) {
   }
   function separator() { return { type: 'separator', margin: 'lg', color: '#E3E9E4' }; }
 
-  // 1. 總覽：先讓人資核對 AI 抽出的條件是否正確，再看結果。
-  var overview = [text(result.title, 'lg', '#143D35', true),
+  // 1. 總覽：先讓對方核對 AI 抽出的條件是否正確，再看結果。
+  var headline = pending.length ? '這份職缺的 ' + result.results.length + ' 項條件，我的履歷寫過 ' + supported.length + ' 項，另外 ' + pending.length + ' 項想當面跟你聊。' :
+    '這份職缺的 ' + result.results.length + ' 項條件，我的履歷都有寫到，歡迎挑一項深入問我。';
+  var overview = [text(result.title, 'lg', '#143D35', true), text(headline, 'sm', '#31483D', false, 'sm'),
     { type: 'box', layout: 'horizontal', spacing: 'sm', margin: 'md', contents: [
-      pill('履歷有寫 ' + supported.length, '#E3F1E8', '#1E6B4F'), pill('履歷未提及 ' + pending.length, '#FBF0DC', '#8A5300'), { type: 'filler' }] }];
+      pill('寫過 ' + supported.length, '#E3F1E8', '#1E6B4F'), pill('想當面聊 ' + pending.length, '#FBF0DC', '#8A5300'), { type: 'filler' }] }];
   result.results.forEach(function (r, i) {
     var ok = r.status === 'supported';
     overview.push({ type: 'box', layout: 'horizontal', spacing: 'sm', margin: i ? 'sm' : 'lg', contents: [
       text(ok ? '✓' : '?', 'sm', ok ? '#1E6B4F' : '#B45309', true), { type: 'box', layout: 'vertical', flex: 9, contents: [
         text(r.requirement + tag(r), 'sm', '#22332B', false)] }] });
   });
-  overview.push(separator(), text('以下比對的是求職者本人提供的公開履歷，非第三方驗證。履歷未提及不代表本人不具備；這不是評分或錄取判斷。', 'xs', '#53635E', false, 'md'));
-  if (result.skipped) overview.push(text('已略過 ' + result.skipped + ' 項與職務無關的條件（如年齡、性別等）。', 'xs', '#53635E', false, 'sm'));
-  if (result.recorded) overview.push(text('已將 ' + result.recorded + ' 項未提及的條件轉給履歷主人，供日後補充說明。', 'xs', '#53635E', false, 'sm'));
+  overview.push(separator(), text('以上是我自己履歷裡寫的內容，不是第三方驗證，歡迎面談時直接確認。沒寫到不代表我不會；這也不是評分或錄取判斷。', 'xs', '#53635E', false, 'md'));
+  if (result.skipped) overview.push(text('有 ' + result.skipped + ' 項與職務無關的條件（如年齡、性別），我就不比對了。', 'xs', '#53635E', false, 'sm'));
+  if (result.recorded) overview.push(text('沒寫到的 ' + result.recorded + ' 項我已經記下來，之後會補充說明。', 'xs', '#53635E', false, 'sm'));
   var bubbles = [bubble('職缺對照', '#143D35', overview, [button('留下邀約', 'invite:start', true),
     { type: 'box', layout: 'horizontal', spacing: 'sm', contents: [button('換一份職缺', 'job:start'), button('回首頁', 'nav:home')] }])];
 
-  // 2. 履歷未提及：人資最需要的行動項目，放在第二張。
-  if (pending.length) bubbles.push(bubble('履歷未提及・面談可以問', '#8A5300', pending.reduce(function (list, r, i) {
+  // 2. 想當面補充的：對方最需要的行動項目，放在第二張。
+  if (pending.length) bubbles.push(bubble('這些我想當面補充', '#8A5300', pending.reduce(function (list, r, i) {
     if (i) list.push(separator());
     list.push(text(r.requirement + tag(r), 'md', '#143D35', true, i ? 'lg' : null), text(r.explanation, 'xs', '#687770', false),
       { type: 'box', layout: 'vertical', margin: 'sm', backgroundColor: '#FBF3E2', cornerRadius: '8px', paddingAll: '10px',
-        contents: [text('Q：' + r.question, 'sm', '#6B3F02', false)] });
+        contents: [text('你可以問我：', 'xs', '#8A5300', true), text(r.question, 'sm', '#6B3F02', false)] });
     return list;
   }, [])));
 
-  // 3. 履歷有寫：附上已核對的履歷原文，讓人資自己判斷，而不是相信 AI 的轉述。
-  if (supported.length) bubbles.push(bubble('履歷有寫', '#1E6B4F', supported.reduce(function (list, r, i) {
+  // 3. 我履歷寫過的：附已核對的原文；「問我這項」送出一般問題，交給 v2 問答與引用驗證接續回答。
+  if (supported.length) bubbles.push(bubble('我履歷寫過的', '#1E6B4F', supported.reduce(function (list, r, i) {
     if (i) list.push(separator());
+    var ask = Array.from('關於「' + r.requirement + '」，可以具體說說你做過什麼、成果如何嗎？').slice(0, 300).join('');
     list.push(text(r.requirement + tag(r), 'md', '#143D35', true, i ? 'lg' : null),
       { type: 'box', layout: 'vertical', margin: 'sm', backgroundColor: '#EEF5F0', cornerRadius: '8px', paddingAll: '10px',
         contents: [text('「' + r.quote + '」', 'sm', '#31483D', false)] },
-      text('出處：' + r.sources.join('、'), 'xs', '#687770', false));
+      { type: 'box', layout: 'horizontal', margin: 'sm', contents: [
+        text('出處：' + r.sources.join('、'), 'xs', '#687770', false),
+        { type: 'text', text: '問我這項 ›', size: 'sm', color: '#23735B', weight: 'bold', align: 'end', flex: 0,
+          action: { type: 'message', label: '問我這項', text: ask } }] });
     return list;
   }, [])));
 
-  return [{ type: 'flex', altText: Array.from('職缺對照｜' + result.title + '｜履歷有寫 ' + supported.length + ' 項・未提及 ' + pending.length + ' 項').slice(0, 300).join(''),
+  return [{ type: 'flex', altText: Array.from('職缺對照｜' + result.title + '｜寫過 ' + supported.length + ' 項・想當面聊 ' + pending.length + ' 項').slice(0, 300).join(''),
     quickReply: quickReply_(), contents: { type: 'carousel', contents: bubbles } }];
 }

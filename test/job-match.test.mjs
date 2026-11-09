@@ -60,17 +60,18 @@ test('job match shows a checklist, unmentioned items with questions, verified qu
   const card = messages[0], raw = JSON.stringify(card), [overview, pending, written] = card.contents.contents;
   assert.equal(card.type, 'flex'); assert.equal(card.contents.contents.length, 3);
   assert.match(JSON.stringify(overview), /職缺對照・1 \/ 3/);
-  assert.match(JSON.stringify(overview), /履歷有寫 1.*履歷未提及 3/);
+  assert.match(JSON.stringify(overview), /這份職缺的 4 項條件，我的履歷寫過 1 項，另外 3 項想當面跟你聊/);
+  assert.match(JSON.stringify(overview), /寫過 1.*想當面聊 3/);
   for (const item of ['熟悉 Python 自動化', '具 LINE Bot 開發經驗', '熟悉 Java', '英文溝通能力佳（加分）']) assert(JSON.stringify(overview).includes(item), item);
-  assert.match(JSON.stringify(overview), /非第三方驗證/);
-  assert.match(JSON.stringify(overview), /已略過 2 項與職務無關的條件/, 'model-skipped plus program-filtered age requirement');
-  assert.match(JSON.stringify(overview), /已將 3 項未提及的條件轉給履歷主人/);
+  assert.match(JSON.stringify(overview), /以上是我自己履歷裡寫的內容，不是第三方驗證/);
+  assert.match(JSON.stringify(overview), /有 2 項與職務無關的條件/, 'model-skipped plus program-filtered age requirement');
+  assert.match(JSON.stringify(overview), /沒寫到的 3 項我已經記下來/);
   const buttons = JSON.stringify(overview.footer);
   for (const data of ['invite:start', 'job:start', 'nav:home']) assert(buttons.includes(data), data);
-  assert.match(JSON.stringify(pending), /履歷未提及・面談可以問・2 \/ 3/);
-  assert.match(JSON.stringify(pending), /Q：請分享與「英文溝通能力佳」相關的經驗或作品/);
-  assert.match(JSON.stringify(pending), /Q：是否有 Java 專案經驗/);
-  assert.match(JSON.stringify(written), /履歷有寫・3 \/ 3/);
+  assert.match(JSON.stringify(pending), /這些我想當面補充・2 \/ 3/);
+  assert.match(JSON.stringify(pending), /你可以問我：.*請分享與「英文溝通能力佳」相關的經驗或作品/);
+  assert.match(JSON.stringify(pending), /是否有 Java 專案經驗/);
+  assert.match(JSON.stringify(written), /我履歷寫過的・3 \/ 3/);
   assert.match(JSON.stringify(written), /「使用 Python 撰寫資料清理與報表自動化腳本」/, 'verified resume quote, not an AI paraphrase');
   assert.match(JSON.stringify(written), /出處：工作經歷/);
   assert(!raw.includes('25 歲'), 'age requirement is never compared');
@@ -84,7 +85,7 @@ test('only unmentioned requirement names go to the owner feedback table, counted
   const f = setup(); f.send('職缺對照'); f.send(posting);
   assert.match(f.state.text, /職缺條件：熟悉 Java/); assert.match(f.state.text, /職缺條件：具 LINE Bot 開發經驗/);
   assert(!f.state.text.includes('職缺條件：熟悉 Python'), 'requirements the resume mentions are not recorded');
-  for (const secret of ['青禾科技', '年齡', 'Q：', '是否有 Java 專案經驗']) assert(!f.state.text.includes(secret), secret);
+  for (const secret of ['青禾科技', '年齡', '你可以問我', '是否有 Java 專案經驗']) assert(!f.state.text.includes(secret), secret);
   const stored = JSON.stringify([[...f.state.properties.entries()], [...f.state.files.values()].map(file => file.content)]);
   assert(!stored.includes('青禾科技'), 'posting text is not persisted anywhere else');
   assert.equal(f.gas.readPublicSource_(f.gas.config_()).chunks.some(c => c.text.includes('職缺條件')), false, 'feedback never becomes RAG evidence');
@@ -95,7 +96,31 @@ test('only unmentioned requirement names go to the owner feedback table, counted
 test('a feedback write failure never blocks the job match result', () => {
   const f = setup(); f.state.documentWriteError = true; f.send('職缺對照');
   const raw = JSON.stringify(f.send(posting));
-  assert.match(raw, /履歷未提及 3/); assert(!raw.includes('轉給履歷主人'));
+  assert.match(raw, /想當面聊 3/); assert(!raw.includes('我已經記下來'));
+});
+
+test('ask-this buttons send an ordinary first-person question into v2 Q&A', () => {
+  const f = setup(); f.send('職缺對照'); const card = f.send(posting)[0], written = card.contents.contents[2];
+  const ask = JSON.stringify(written).match(/"action":\{"type":"message","label":"問我這項","text":"([^"]+)"/);
+  assert(ask, 'message action present'); assert.match(ask[1], /關於「熟悉 Python 自動化」，可以具體說說你做過什麼/);
+  const before = f.state.calls.filter(c => c.url.endsWith(':generateContent')).length;
+  f.send(ask[1]);
+  const after = f.state.calls.filter(c => c.url.endsWith(':generateContent'));
+  assert.equal(after.length - before, 1, 'one normal RAG answer, not a new job match');
+  assert(!after.slice(before).some(c => isExtract(c) || isAssess(c)));
+});
+
+test('evidence from portfolio images attaches the v2 work card; mostly-mentioned results add the capability sticker', () => {
+  const f = setup({ assess: (call, payload) => candidate({ results: payload.requirements.map(r => ({ requirementId: r.id, status: 'supported',
+    explanation: '履歷有寫。', interviewQuestion: '', evidence: [{ id: payload.evidence[0].id, quote: payload.evidence[0].text.slice(0, 20) }] })) }) });
+  const rank = f.gas.rankChunks_, seen = [];
+  f.gas.rankChunks_ = (...args) => rank(...args).map(hit => ({ ...hit, imageKey: 'k'.repeat(64) }));
+  f.gas.portfolioEntries_ = (index, source, cfg, keys) => { seen.push(keys); return [{ imageKey: keys[0] }]; };
+  f.gas.portfolioMessage_ = entries => entries.length ? { type: 'flex', altText: '作品卡測試', contents: {} } : null;
+  f.send('職缺對照'); const messages = f.send(posting);
+  assert.equal(messages[1].altText, '作品卡測試'); assert.equal(JSON.stringify(seen[0]), JSON.stringify(['k'.repeat(64)]));
+  assert.deepEqual(messages.filter(m => m.type === 'sticker').map(m => m.stickerId), ['52002735']);
+  assert.match(JSON.stringify(messages[0]), /我的履歷都有寫到/);
 });
 
 test('cancel, home and invitation exit job mode without AI calls; next text is a normal question', () => {
