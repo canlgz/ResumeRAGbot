@@ -174,6 +174,11 @@ function handleEvent_(event, cfg) {
         messages = [textMessage_(ragErrorMessage_(error))];
       }
     }
+    // 訪客用一般提問詢問職缺適配時，提示可以整份貼上做職缺對照（不多呼叫 AI）。
+    if (conversation && messages.length < 4 && !/^關於「/.test(text) &&
+        /職缺|職務|工作條件|JD|適合.{0,6}(?:工作|職位|職務|這份)|符合.{0,8}(?:條件|職)/i.test(text)) {
+      messages = messages.concat([textMessage_('💡 手上有職缺嗎？輸入「職缺對照」並貼上整份職缺，我會逐項對照我的履歷，也會列出可以當面問我的問題。')]);
+    }
     // 先有正確的內容／操作結果，再決定貼圖；錯誤、草稿及首頁不因裝飾多加一張。
     if (conversation) dialogueIntent = dialogueStickerIntent_(text, conversation);
     else if (jobMatched && messages.jobIntent) dialogueIntent = messages.jobIntent;

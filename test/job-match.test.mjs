@@ -101,7 +101,7 @@ test('a feedback write failure never blocks the job match result', () => {
 
 test('ask-this buttons send an ordinary first-person question into v2 Q&A', () => {
   const f = setup(); f.send('職缺對照'); const card = f.send(posting)[0], written = card.contents.contents[2];
-  const ask = JSON.stringify(written).match(/"action":\{"type":"message","label":"問我這項","text":"([^"]+)"/);
+  const ask = JSON.stringify(written).match(/"action":\{"type":"message","label":"💬 問我這項","text":"([^"]+)"/);
   assert(ask, 'message action present'); assert.match(ask[1], /關於「熟悉 Python 自動化」，可以具體說說你做過什麼/);
   const before = f.state.calls.filter(c => c.url.endsWith(':generateContent')).length;
   f.send(ask[1]);
@@ -182,9 +182,79 @@ test('Gemini errors keep the draft so the visitor can retry; no requirements giv
 
 test('homepage and help expose the entry; bundled single file contains the feature', () => {
   const f = setup(); const home = f.send('首頁')[0];
-  assert(home.contents.contents[2].footer.contents.some(b => b.action.data === 'job:start'));
+  assert(home.contents.contents[0].footer.contents.some(b => b.action.data === 'job:start'), 'entry on the first home card');
   assert.match(f.gas.helpText_(), /職缺對照/); assert.match(f.gas.privacyText_(), /職缺對照/);
   assert.equal(f.gas.jobMatchIntent_('職缺對照'), true); assert.equal(f.gas.jobMatchIntent_('這份履歷符合產品經理職缺嗎？'), false);
   const bundled = createGas({ sourceMode: 'bundle' });
   assert.equal(typeof bundled.gas.handleJobMatch_, 'function'); assert.equal(bundled.gas.appVersion_(), '3.0.0');
+});
+
+const watchAssess = (call, payload) => {
+  const keys = { Python: 'Python', LINE: 'LINE Bot', Java: 'Java', 英文: '英文' };
+  return candidate({ results: payload.requirements.map(r => {
+    const key = Object.entries(keys).find(([k]) => r.text.includes(k))?.[1];
+    const hit = key && payload.evidence.find(e => e.text.includes(key));
+    return hit ? { requirementId: r.id, status: 'supported', explanation: '履歷有寫。', interviewQuestion: '',
+      evidence: [{ id: hit.id, quote: hit.text.slice(hit.text.indexOf(key), hit.text.indexOf(key) + 12) }] }
+      : { requirementId: r.id, status: 'to_confirm', explanation: '履歷裡沒有寫到這項。', interviewQuestion: '有相關經驗嗎？', evidence: [] };
+  }) });
+};
+const pushes = f => f.state.calls.filter(c => c.url.endsWith('/message/push'));
+const watches = f => f.gas.loadPortfolioStore_(f.gas.config_()).jobWatches || {};
+const watchButton = card => JSON.stringify(card.contents.contents[1]).match(/job:watch:([a-f0-9]{16})/)?.[0];
+
+test('HR opts in to follow-ups; after the owner adds a skill and syncs, one combined push arrives and only open items remain', () => {
+  const f = setup({ assess: watchAssess }); f.send('職缺對照');
+  const card = f.send(posting)[0], data = watchButton(card);
+  assert(data, 'pending card offers 補充後通知我');
+  assert.match(JSON.stringify(card.contents.contents[1]), /保存你的 LINE 識別碼，通知完成或 30 天後刪除/);
+  assert.equal(Object.keys(watches(f)).length, 0, 'nothing stored before the HR presses the button');
+  const reply = f.send(data, { post: true })[0].text;
+  assert.match(reply, /我補充到履歷後，會在這裡通知你/); assert.match(reply, /熟悉 Java/);
+  const [stored] = Object.values(watches(f));
+  assert.equal(stored.userId, 'hr-1'); assert.deepEqual([...stored.requirements], ['具 LINE Bot 開發經驗', '熟悉 Java', '英文溝通能力佳']);
+  assert(!JSON.stringify(watches(f)).includes('青禾科技'), 'posting text is never stored');
+  assert.equal(f.send(data, { post: true })[0].text, reply, 'pressing again is idempotent');
+  assert.equal(Object.keys(watches(f)).length, 1);
+  f.state.text = f.state.text.replace('[[/PUBLIC]]', '## 後端開發\n熟悉 Java Spring Boot 後端開發與單元測試。\n[[/PUBLIC]]');
+  const result = f.gas.syncKnowledgeBase();
+  assert.equal(result.jobFollowups.notified, 1);
+  const [push] = pushes(f);
+  assert.equal(push.body.to, 'hr-1'); assert.match(push.headers['X-Line-Retry-Key'], /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-8[0-9a-f]{3}-[0-9a-f]{12}$/);
+  const text = push.body.messages[0].text;
+  assert.match(text, /你之前用職缺對照問過「AI 自動化工程師」/); assert.match(text, /✓ 熟悉 Java\n「Java Spring」（出處：後端開發）/);
+  assert.match(text, /還在整理中：具 LINE Bot 開發經驗、英文溝通能力佳/); assert.match(text, /不是第三方驗證|歡迎面談時直接確認/);
+  assert.deepEqual([...Object.values(watches(f))[0].requirements], ['具 LINE Bot 開發經驗', '英文溝通能力佳']);
+  f.gas.syncKnowledgeBase(); assert.equal(pushes(f).length, 1, 'nothing new, no extra push');
+});
+
+test('a failed push keeps the watch for the next sync; fully answered watches delete the stored LINE id', () => {
+  const f = setup({ assess: watchAssess }); f.send('職缺對照'); f.send(f.send(posting) && watchButton(f.state.calls.filter(c => c.url.endsWith('/message/reply')).at(-1).body.messages[0]), { post: true });
+  const original = f.state.response;
+  f.state.response = call => call.url.endsWith('/message/push') ? { status: 500, body: {} } : original(call);
+  f.state.text = f.state.text.replace('[[/PUBLIC]]', '## 補充\n具 LINE Bot 開發經驗；熟悉 Java 後端；英文溝通能力佳，可撰寫技術文件。\n[[/PUBLIC]]');
+  assert.equal(f.gas.syncKnowledgeBase().jobFollowups.notified, 0);
+  assert.equal(Object.values(watches(f))[0].requirements.length, 3);
+  f.state.response = original;
+  assert.equal(f.gas.notifyJobMatchFollowups().notified, 1);
+  assert.equal(Object.keys(watches(f)).length, 0, 'all answered: record and LINE id removed');
+});
+
+test('cancel removes stored ids; stale or foreign offers are rejected; expired watches are pruned', () => {
+  const f = setup({ assess: watchAssess }); f.send('職缺對照'); const data = watchButton(f.send(posting)[0]);
+  assert.match(f.send(data, { post: true, user: 'hr-2' })[0].text, /已過期/, 'another visitor cannot use this offer');
+  assert.match(f.send('job:watch:' + '0'.repeat(16), { post: true })[0].text, /已過期/);
+  f.send(data, { post: true }); assert.equal(Object.keys(watches(f)).length, 1);
+  assert.match(f.send('取消通知')[0].text, /已取消 1 份/); assert.equal(Object.keys(watches(f)).length, 0);
+  f.send('職缺對照'); f.send(watchButton(f.send(posting)[0]), { post: true });
+  f.gas.updatePortfolioStore_(f.gas.config_(), s => { Object.values(s.jobWatches).forEach(w => { w.expiresAt = Date.now() - 1; }); });
+  assert.equal(f.gas.notifyJobMatchFollowups().waiting, 0); assert.equal(Object.keys(watches(f)).length, 0); assert.equal(pushes(f).length, 0);
+});
+
+test('job-fit questions in normal Q&A get a hint about job match; ask-this questions do not', () => {
+  const f = setup();
+  const hinted = f.send('這份履歷有哪些符合產品經理職缺的條件？');
+  assert.match(hinted.at(-1).text, /手上有職缺嗎？輸入「職缺對照」/);
+  assert(!f.send('關於「熟悉 Java」，可以具體說說你做過什麼、成果如何嗎？').some(m => /手上有職缺嗎/.test(m.text || '')));
+  assert(!f.send('你會 Python 嗎？').some(m => /手上有職缺嗎/.test(m.text || '')));
 });

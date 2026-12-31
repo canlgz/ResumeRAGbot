@@ -51,6 +51,9 @@ function handleJobMatch_(event, text, cfg, prepared) {
   var pendingKey = 'pending_' + key;
   function clear() { cache.remove(key); props.deleteProperty(pendingKey); }
   if (/^(?:使用說明|說明|help|隱私|privacy)$/i.test(text)) return null;
+  var watch = /^job:watch:([a-f0-9]{16})$/.exec(text);
+  if (watch && event.type === 'postback') { clear(); return subscribeJobWatch_(userId, watch[1], cfg); }
+  if (/^(?:取消通知|取消補充通知)$/.test(text)) { clear(); return cancelJobWatches_(userId, cfg); }
   if (event.type === 'follow' || /^(?:首頁|選單|回首頁|履歷首頁|home|menu|開始|nav:home|nav:contact|清除對話|重新開始|reset|留下邀約)$/i.test(text) ||
       /^(?:topic|work|invite|contact):/.test(text)) { clear(); return null; }
   var eventId = eventKey_(event), outcomeKey = key + ':' + eventId, outcome;
@@ -109,6 +112,8 @@ function handleJobMatch_(event, text, cfg, prepared) {
   // 只把「履歷未提及」的條件名稱回饋給履歷主人；職缺全文、公司名稱與面談問題不寫入文件。
   result.recorded = recordJobMatchGaps_(result.results.filter(function (r) { return r.status !== 'supported'; })
     .map(function (r) { return r.requirement; }), cfg);
+  var pendingNames = result.results.filter(function (r) { return r.status !== 'supported'; }).map(function (r) { return r.requirement; });
+  if (pendingNames.length) result.watchOffer = offerJobWatch_(userId, result.title, pendingNames);
   var messages = jobMatchMessages_(result);
   // 依據來自作品圖片時，附上 v2 的作品圖文卡（最多 5 則訊息，留一則給貼圖）。
   try {
@@ -143,7 +148,7 @@ function recordJobMatchGaps_(requirements, cfg) {
     var body = tab.asDocumentTab().getBody();
     extractPublic_(body.getText()); // 公開／私人標記不完整時拒絕寫入。
     var table = feedbackTable_(body), now = Utilities.formatDate(new Date(), 'Asia/Taipei', 'yyyy-MM-dd HH:mm:ss') + '（台北時間）';
-    var reason = '職缺對照時公開履歷未提及這項條件。若你具備此能力且願意公開，可補進公開區後同步；檢索未命中不代表履歷一定缺漏。';
+    var reason = '職缺對照時公開履歷未提及這項條件。若你具備此能力且願意公開，可補進公開區後執行 syncKnowledgeBase；按過「補充後通知我」的 HR 會自動收到你的補充。檢索未命中不代表履歷一定缺漏。';
     requirements.forEach(function (requirement) {
       var label = '職缺條件：' + requirement, row = null, count = 1;
       for (var i = 1; i < table.getNumRows(); i++) {
@@ -181,6 +186,14 @@ function analyzeJobPosting_(posting, cfg, prepared) {
   if (source.fingerprint !== index.fingerprint) return { status: 'stale', message: '履歷資料正在等待同步。請稍後再試，或直接與本人聯繫。' };
   var extracted = extractJobRequirements_(posting, cfg);
   if (!extracted.requirements.length) return { status: 'no_requirements', skipped: extracted.skipped };
+  var results = matchRequirements_(extracted, index, cfg);
+  // 分析期間履歷被修改時，不送出依據舊內容的結果。
+  if (readPublicSource_(cfg).fingerprint !== index.fingerprint) return { status: 'stale', message: '履歷資料正在等待同步，請稍後再對照。' };
+  return { status: 'done', title: extracted.title, skipped: extracted.skipped, results: results, index: index, source: source };
+}
+
+/** 逐項檢索履歷並判斷（批次向量 + 一次判斷）；職缺對照與補充後通知共用。 */
+function matchRequirements_(extracted, index, cfg) {
   var vectors = embedQueries_(extracted.requirements.map(function (r) { return r.text; }), cfg);
   var ranking = { minSimilarity: cfg.minSimilarity, topK: JOB_MATCH_LIMITS_.hitsPerRequirement }, evidence = [];
   extracted.requirements.forEach(function (requirement, i) {
@@ -188,11 +201,7 @@ function analyzeJobPosting_(posting, cfg, prepared) {
       if (evidence.length < JOB_MATCH_LIMITS_.maxEvidence && !evidence.some(function (e) { return e.id === hit.id; })) evidence.push(hit);
     });
   });
-  var assessed = assessJobRequirements_(extracted, evidence, cfg);
-  var results = validateJobAssessment_(assessed, extracted.requirements, evidence);
-  // 分析期間履歷被修改時，不送出依據舊內容的結果。
-  if (readPublicSource_(cfg).fingerprint !== index.fingerprint) return { status: 'stale', message: '履歷資料正在等待同步，請稍後再對照。' };
-  return { status: 'done', title: extracted.title, skipped: extracted.skipped, results: results, index: index, source: source };
+  return validateJobAssessment_(assessJobRequirements_(extracted, evidence, cfg), extracted.requirements, evidence);
 }
 
 function jobGeminiJson_(instructions, payload, schema, cfg, maxTokens) {
@@ -292,6 +301,8 @@ function validateJobAssessment_(assessed, requirements, evidence) {
       return fallback;
     }
     if (!Array.isArray(item.evidence) || !item.evidence.length) return fallback;
+    try { item.evidence = expandLongQuotes_(item.evidence); } catch (_) { return fallback; }
+    if (!item.evidence.length) return fallback;
     var hits = item.evidence.map(function (e) { return e && typeof e === 'object' ? quoteSource_(e.quote, evidence, e.id).hit : null; });
     if (hits.some(function (hit) { return !hit; })) { safeLog_('JOB_MATCH_EVIDENCE_DOWNGRADED'); return fallback; }
     var explanation = clip_(item.explanation, JOB_MATCH_LIMITS_.explanationLength);
@@ -357,13 +368,18 @@ function jobMatchMessages_(result) {
     { type: 'box', layout: 'horizontal', spacing: 'sm', contents: [button('換一份職缺', 'job:start'), button('回首頁', 'nav:home')] }])];
 
   // 2. 想當面補充的：對方最需要的行動項目，放在第二張。
-  if (pending.length) bubbles.push(bubble('這些我想當面補充', '#8A5300', pending.reduce(function (list, r, i) {
-    if (i) list.push(separator());
-    list.push(text(r.requirement + tag(r), 'md', '#143D35', true, i ? 'lg' : null), text(r.explanation, 'xs', '#687770', false),
-      { type: 'box', layout: 'vertical', margin: 'sm', backgroundColor: '#FBF3E2', cornerRadius: '8px', paddingAll: '10px',
-        contents: [text('你可以問我：', 'xs', '#8A5300', true), text(r.question, 'sm', '#6B3F02', false)] });
-    return list;
-  }, [])));
+  if (pending.length) {
+    var pendingBody = pending.reduce(function (list, r, i) {
+      if (i) list.push(separator());
+      list.push(text(r.requirement + tag(r), 'md', '#143D35', true, i ? 'lg' : null), text(r.explanation, 'xs', '#687770', false),
+        { type: 'box', layout: 'vertical', margin: 'sm', backgroundColor: '#FBF3E2', cornerRadius: '8px', paddingAll: '10px',
+          contents: [text('你可以問我：', 'xs', '#8A5300', true), text(r.question, 'sm', '#6B3F02', false)] });
+      return list;
+    }, []);
+    if (result.watchOffer) pendingBody.push(separator(), text('不想等到面談？按「補充後通知我」，我把這些補充到履歷後，會在 LINE 告訴你。為此會保存你的 LINE 識別碼，通知完成或 30 天後刪除。', 'xs', '#687770', false, 'md'));
+    bubbles.push(bubble('這些我想當面補充', '#8A5300', pendingBody,
+      result.watchOffer ? [button('🔔 補充後通知我', 'job:watch:' + result.watchOffer, true)] : null));
+  }
 
   // 3. 我履歷寫過的：附已核對的原文；「問我這項」送出一般問題，交給 v2 問答與引用驗證接續回答。
   if (supported.length) bubbles.push(bubble('我履歷寫過的', '#1E6B4F', supported.reduce(function (list, r, i) {
@@ -372,13 +388,138 @@ function jobMatchMessages_(result) {
     list.push(text(r.requirement + tag(r), 'md', '#143D35', true, i ? 'lg' : null),
       { type: 'box', layout: 'vertical', margin: 'sm', backgroundColor: '#EEF5F0', cornerRadius: '8px', paddingAll: '10px',
         contents: [text('「' + r.quote + '」', 'sm', '#31483D', false)] },
-      { type: 'box', layout: 'horizontal', margin: 'sm', contents: [
-        text('出處：' + r.sources.join('、'), 'xs', '#687770', false),
-        { type: 'text', text: '問我這項 ›', size: 'sm', color: '#23735B', weight: 'bold', align: 'end', flex: 0,
-          action: { type: 'message', label: '問我這項', text: ask } }] });
+      text('出處：' + r.sources.join('、'), 'xs', '#687770', false),
+      { type: 'button', height: 'sm', style: 'secondary', margin: 'sm', action: { type: 'message', label: '💬 問我這項', text: ask } });
     return list;
   }, [])));
 
   return [{ type: 'flex', altText: Array.from('職缺對照｜' + result.title + '｜寫過 ' + supported.length + ' 項・想當面聊 ' + pending.length + ' 項').slice(0, 300).join(''),
     quickReply: quickReply_(), contents: { type: 'carousel', contents: bubbles } }];
+}
+
+/**
+ * 【補充後通知 HR】
+ * 對照結果有「想當面補充」的條件時，HR 可按「補充後通知我」。按下才保存他的 LINE 識別碼（推播必需），
+ * 連同職缺名稱與待補充的條件名稱存在主人的私有管理檔，不寫入 Doc、不交給 AI；通知完成或 30 天後刪除。
+ * 主人補充履歷並執行 syncKnowledgeBase 後，程式重新比對這些條件；有新依據的才合併成一則 LINE 推播。
+ */
+var JOB_WATCH_LIMITS_ = { days: 30, perVisitor: 3, total: 50, perRun: 10, offerSeconds: 1800 };
+
+function jobWatchOfferKey_(userId) { return 'jobwatchoffer:' + sha256_(ScriptApp.getScriptId() + ':' + userId); }
+
+/** 對照完成時暫存「可訂閱」的條件 30 分鐘；HR 沒按就不保存任何識別碼。 */
+function offerJobWatch_(userId, title, requirements) {
+  var id = sha256_(Utilities.getUuid()).slice(0, 16);
+  CacheService.getScriptCache().put(jobWatchOfferKey_(userId), JSON.stringify({ id: id, title: title, requirements: requirements,
+    expiresAt: Date.now() + JOB_WATCH_LIMITS_.offerSeconds * 1000 }), JOB_WATCH_LIMITS_.offerSeconds);
+  return id;
+}
+
+function pruneJobWatches_(store) {
+  var watches = store.jobWatches || {}, now = Date.now();
+  Object.keys(watches).forEach(function (id) {
+    var w = watches[id];
+    if (!w || !(w.expiresAt > now) || !Array.isArray(w.requirements) || !w.requirements.length) delete watches[id];
+  });
+  store.jobWatches = watches;
+  return watches;
+}
+
+function subscribeJobWatch_(userId, offerId, cfg) {
+  var offer;
+  try { offer = JSON.parse(CacheService.getScriptCache().get(jobWatchOfferKey_(userId)) || 'null'); } catch (_) {}
+  if (!offer || offer.id !== offerId || !(offer.expiresAt > Date.now())) {
+    return [textMessage_('這個通知選項已過期（30 分鐘內有效）。可以再貼一次職缺，或直接使用「聯繫本人」。')];
+  }
+  var outcome;
+  try {
+    outcome = updatePortfolioStore_(cfg, function (store) {
+      var watches = pruneJobWatches_(store), mine = Object.keys(watches).filter(function (id) { return watches[id].userId === userId; });
+      if (watches[offer.id]) return 'exists';
+      if (mine.length >= JOB_WATCH_LIMITS_.perVisitor || Object.keys(watches).length >= JOB_WATCH_LIMITS_.total) return 'full';
+      watches[offer.id] = { id: offer.id, userId: userId, title: offer.title, requirements: offer.requirements,
+        createdAt: new Date().toISOString(), expiresAt: Date.now() + JOB_WATCH_LIMITS_.days * 86400000 };
+      return 'added';
+    });
+  } catch (error) {
+    safeLog_(errorCode_(error));
+    return [textMessage_('通知設定暫時沒有保存成功，請稍後再按一次，或直接使用「聯繫本人」。')];
+  }
+  if (outcome === 'full') return [textMessage_('目前等待通知的職缺已達上限。你可以先使用「聯繫本人」或「留下邀約」直接問我。')];
+  // 選項保留到 30 分鐘到期：LINE 回覆失敗重送時，同一按鈕仍回覆成功（'exists'），不會重複保存。
+  return [textMessage_('好的！「' + offer.title + '」中這 ' + offer.requirements.length + ' 項：\n' +
+    offer.requirements.map(function (r) { return '• ' + r; }).join('\n') +
+    '\n\n我補充到履歷後，會在這裡通知你（' + JOB_WATCH_LIMITS_.days + ' 天內有效）。為了通知你，我保存了你的 LINE 識別碼，通知完成或到期後就會刪除；輸入「取消通知」可隨時取消。')];
+}
+
+function cancelJobWatches_(userId, cfg) {
+  var removed = 0;
+  try {
+    removed = updatePortfolioStore_(cfg, function (store) {
+      var watches = pruneJobWatches_(store), count = 0;
+      Object.keys(watches).forEach(function (id) { if (watches[id].userId === userId) { delete watches[id]; count++; } });
+      return count;
+    });
+  } catch (error) { safeLog_(errorCode_(error)); return [textMessage_('暫時無法取消，請稍後再試。')]; }
+  return [textMessage_(removed ? '已取消 ' + removed + ' 份職缺的補充通知，並刪除保存的 LINE 識別碼。' : '目前沒有等待中的補充通知。')];
+}
+
+/** 以雜湊產生 UUID 格式的 X-Line-Retry-Key：同一批補充重送時，LINE 不會重複推播。 */
+function retryKeyFrom_(text) {
+  var h = sha256_(text);
+  return [h.slice(0, 8), h.slice(8, 12), '4' + h.slice(13, 16), '8' + h.slice(17, 20), h.slice(20, 32)].join('-');
+}
+
+/**
+ * 主人補充並同步後執行：逐份重新比對等待中的條件，有新依據才推播。每次最多處理 10 份，避免逾時與額度暴增。
+ * 推播成功才移除已通知的條件；全部通知完就刪除整筆（含 LINE 識別碼）。
+ */
+function notifyJobMatchFollowups_(cfg) {
+  var store = loadPortfolioStore_(cfg), watches = Object.keys(store.jobWatches || {}).map(function (id) { return store.jobWatches[id]; })
+    .filter(function (w) { return w && w.expiresAt > Date.now() && Array.isArray(w.requirements) && w.requirements.length; })
+    .sort(function (a, b) { return String(a.createdAt).localeCompare(String(b.createdAt)); });
+  var expired = Object.keys(store.jobWatches || {}).length - watches.length;
+  if (!watches.length) {
+    if (expired) updatePortfolioStore_(cfg, function (s) { pruneJobWatches_(s); });
+    return { status: 'ok', waiting: 0, notified: 0 };
+  }
+  var index = loadIndex_(cfg);
+  if (!index) return { status: 'index_not_ready', waiting: watches.length, notified: 0 };
+  if (readPublicSource_(cfg).fingerprint !== index.fingerprint) return { status: 'stale', waiting: watches.length, notified: 0 };
+  var delivered = [];
+  watches.slice(0, JOB_WATCH_LIMITS_.perRun).forEach(function (w) {
+    try {
+      var requirements = w.requirements.map(function (text, i) { return { id: 'R' + (i + 1), text: text, kind: 'must' }; });
+      var found = matchRequirements_({ title: w.title, requirements: requirements }, index, cfg)
+        .filter(function (r) { return r.status === 'supported'; });
+      if (!found.length) return;
+      var left = w.requirements.filter(function (text) { return !found.some(function (r) { return r.requirement === text; }); });
+      var text = '你好！你之前用職缺對照問過「' + w.title + '」，我已經補充到履歷了：\n\n' + found.map(function (r) {
+        return '✓ ' + r.requirement + '\n「' + r.quote + '」（出處：' + r.sources.join('、') + '）';
+      }).join('\n\n') + (left.length ? '\n\n還在整理中：' + left.join('、') : '') +
+        '\n\n以上是我自己履歷裡寫的內容，歡迎面談時直接確認。想進一步聊聊，可以輸入「聯繫本人」。';
+      var state = sendOwnerLineText_(w.userId, Array.from(text).slice(0, 4500).join(''), cfg,
+        retryKeyFrom_(w.id + ':' + found.map(function (r) { return r.requirement; }).join('|')));
+      if (state.status === 'sent') delivered.push({ id: w.id, answered: found.map(function (r) { return r.requirement; }) });
+      else safeLog_('JOB_WATCH_PUSH_' + String(state.status).toUpperCase());
+    } catch (error) { safeLog_(errorCode_(error)); }
+  });
+  updatePortfolioStore_(cfg, function (s) {
+    var all = pruneJobWatches_(s);
+    delivered.forEach(function (d) {
+      var w = all[d.id];
+      if (!w) return;
+      w.requirements = w.requirements.filter(function (text) { return d.answered.indexOf(text) < 0; });
+      if (!w.requirements.length) delete all[d.id];
+    });
+  });
+  return { status: 'ok', waiting: watches.length, notified: delivered.length };
+}
+
+/** 主人手動入口：補充履歷並同步後，也可單獨執行來通知等待中的 HR。syncKnowledgeBase 成功後會自動呼叫。 */
+function notifyJobMatchFollowups() {
+  requireOwner_();
+  var result = notifyJobMatchFollowups_(config_());
+  console.log(JSON.stringify(result));
+  return result;
 }

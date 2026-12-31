@@ -190,6 +190,23 @@ function quoteSource_(quote, hits, preferredId) {
 }
 
 /**
+ * 模型有時把整段多行清單（例如整段「專業技能」）當成一則引用，超過 300 字上限而被判為 0% 相符。
+ * 超過上限的多行引用先拆成逐行，每一行仍須各自對上原文；拆完仍過長或行數過多時照樣失敗。
+ */
+function expandLongQuotes_(evidence) {
+  var expanded = [];
+  (evidence || []).forEach(function (e) {
+    if (e && typeof e === 'object' && typeof e.quote === 'string' && e.quote.length > 300) {
+      e.quote.split(/\r?\n|\\n/).map(function (line) { return line.trim(); })
+        .filter(function (line) { return quoteKey_(line).length >= QUOTE_MIN_RUN; })
+        .forEach(function (line) { expanded.push({ id: e.id, quote: line }); });
+    } else expanded.push(e);
+  });
+  if (expanded.length > 24) throw new Error('ANSWER_INVALID_EVIDENCE');
+  return expanded;
+}
+
+/**
  * 驗證 grounded、引用與連結，組成答案文字、來源及作品圖片指向。
  */
 function validateAnswer_(result, hits) {
@@ -198,7 +215,7 @@ function validateAnswer_(result, hits) {
   if (result.grounded === false) return { status: 'missing', reason: 'INSUFFICIENT_EVIDENCE' };
   if (!result.evidence.length) throw new Error('ANSWER_INVALID_EVIDENCE');
   // 模型可能寫錯來源 ID，必須改以真正包含引用的片段歸屬。
-  var checks = result.evidence.map(function (e) {
+  var checks = expandLongQuotes_(result.evidence).map(function (e) {
     var check = e && typeof e === 'object' ? quoteSource_(e.quote, hits, e.id) : { hit: null, coverage: 0 };
     check.id = e && e.id; check.quote = e && e.quote;
     return check;

@@ -727,6 +727,10 @@ function chunkText_(text) {
 function syncKnowledgeBase() {
   requireOwner_();
   var result = syncKnowledgeBase_();
+  // v3：同步成功後，替按過「補充後通知我」的 HR 檢查是否有新補充；失敗不影響同步結果。
+  if (result && (result.status === 'ok' || result.status === 'unchanged')) {
+    try { result.jobFollowups = notifyJobMatchFollowups_(config_()); } catch (error) { safeLog_(errorCode_(error)); }
+  }
   console.log(JSON.stringify(result));
   return result;
 }
@@ -1576,6 +1580,23 @@ function quoteSource_(quote, hits, preferredId) {
 }
 
 /**
+ * 模型有時把整段多行清單（例如整段「專業技能」）當成一則引用，超過 300 字上限而被判為 0% 相符。
+ * 超過上限的多行引用先拆成逐行，每一行仍須各自對上原文；拆完仍過長或行數過多時照樣失敗。
+ */
+function expandLongQuotes_(evidence) {
+  var expanded = [];
+  (evidence || []).forEach(function (e) {
+    if (e && typeof e === 'object' && typeof e.quote === 'string' && e.quote.length > 300) {
+      e.quote.split(/\r?\n|\\n/).map(function (line) { return line.trim(); })
+        .filter(function (line) { return quoteKey_(line).length >= QUOTE_MIN_RUN; })
+        .forEach(function (line) { expanded.push({ id: e.id, quote: line }); });
+    } else expanded.push(e);
+  });
+  if (expanded.length > 24) throw new Error('ANSWER_INVALID_EVIDENCE');
+  return expanded;
+}
+
+/**
  * 驗證 grounded、引用與連結，組成答案文字、來源及作品圖片指向。
  */
 function validateAnswer_(result, hits) {
@@ -1584,7 +1605,7 @@ function validateAnswer_(result, hits) {
   if (result.grounded === false) return { status: 'missing', reason: 'INSUFFICIENT_EVIDENCE' };
   if (!result.evidence.length) throw new Error('ANSWER_INVALID_EVIDENCE');
   // 模型可能寫錯來源 ID，必須改以真正包含引用的片段歸屬。
-  var checks = result.evidence.map(function (e) {
+  var checks = expandLongQuotes_(result.evidence).map(function (e) {
     var check = e && typeof e === 'object' ? quoteSource_(e.quote, hits, e.id) : { hit: null, coverage: 0 };
     check.id = e && e.id; check.quote = e && e.quote;
     return check;
@@ -1962,10 +1983,10 @@ function welcomeMessage_(cfg, prepared) {
   }
   var compactButton = function (topic) { return { type: 'button', height: 'sm', style: 'link', color: '#23735B', action: action(topic) }; };
   return { type: 'flex', altText: Array.from(name).slice(0,50).join('') + '｜認識我・個人特質・履歷導覽', quickReply: quickReply_(), contents: { type: 'carousel', contents: [
-    card('01', 'HELLO / 認識我', identity, [contactButton_('聯繫本人', 'nav:contact')]),
+    card('01', 'HELLO / 認識我', identity, [contactButton_('聯繫本人', 'nav:contact'),
+      { type: 'button', height: 'sm', style: 'link', color: '#23735B', action: { type: 'postback', label: '📋 有職缺？貼給我對照', data: 'job:start', displayText: '職缺對照' } }]),
     card('02', 'ABOUT / 個人特質', traits, [compactButton(buttons[1])]),
-    card('03', 'EXPLORE / 履歷導覽', navigation, [{ type: 'button', height: 'sm', style: 'link', color: '#23735B', action: { type: 'postback', label: '回首頁', data: 'nav:home', displayText: '首頁' } },
-      { type: 'button', height: 'sm', style: 'link', color: '#23735B', action: { type: 'postback', label: '📋 貼職缺對照', data: 'job:start', displayText: '職缺對照' } }])
+    card('03', 'EXPLORE / 履歷導覽', navigation, [{ type: 'button', height: 'sm', style: 'link', color: '#23735B', action: { type: 'postback', label: '回首頁', data: 'nav:home', displayText: '首頁' } }])
   ] } };
 }
 
@@ -1973,14 +1994,14 @@ function welcomeMessage_(cfg, prepared) {
  * 訪客輸入「使用說明」時顯示的操作方法。
  */
 function helpText_() {
-  return '輸入「聯繫本人」「想約面試」或「想合作」，可查看 Email 或留下邀約。\n\n輸入「職缺對照」後貼上職缺內容，可逐項查看我履歷寫過的原文、想當面補充的條件與面談問題，並可點「問我這項」追問（不是評分）。\n\n你可以直接提問，例如：\n• 請用 30 秒介紹這位求職者。\n• 有哪些工作經歷與具體成果？\n• 做過哪些與資料分析相關的專案？\n• 這份履歷有哪些符合產品經理職缺的條件？\n• 如何聯絡本人？\n\n約 10 分鐘內可接續追問同一件作品，例如「這張用了什麼配色？」；輸入「清除對話」可重新開始。短期記憶可能提早失效，屆時請補上作品名稱。回答依據公開履歷；找不到足夠資料的問題會記錄給履歷主人確認與補充。\n\n隨時輸入「首頁」「選單」或「回首頁」，就能重新開啟三張履歷卡；輸入「隱私」查看資料使用方式。';
+  return '輸入「聯繫本人」「想約面試」或「想合作」，可查看 Email 或留下邀約。\n\n輸入「職缺對照」後貼上職缺內容，可逐項查看我履歷寫過的原文、想當面補充的條件與面談問題，並可點「問我這項」追問、按「補充後通知我」等我補充（不是評分）。\n\n你可以直接提問，例如：\n• 請用 30 秒介紹這位求職者。\n• 有哪些工作經歷與具體成果？\n• 做過哪些與資料分析相關的專案？\n• 這份履歷有哪些符合產品經理職缺的條件？\n• 如何聯絡本人？\n\n約 10 分鐘內可接續追問同一件作品，例如「這張用了什麼配色？」；輸入「清除對話」可重新開始。短期記憶可能提早失效，屆時請補上作品名稱。回答依據公開履歷；找不到足夠資料的問題會記錄給履歷主人確認與補充。\n\n隨時輸入「首頁」「選單」或「回首頁」，就能重新開啟三張履歷卡；輸入「隱私」查看資料使用方式。';
 }
 
 /**
  * 向訪客說明提問、短期記憶與待補充問題的資料使用方式。
  */
 function privacyText_() {
-  return '我是 AI 履歷助理，回答可能有誤，重要資訊請向本人確認。\n\n資料使用方式：\n• 邀約填寫內容不交給 AI。未確認草稿暫存約 30 分鐘，可能提早失效；確認後存於履歷主人的私有邀約收件匣，並以 Email 與已設定的 LINE 通知本人；由本人查看、處理或刪除，不作為 RAG 知識。\n• 職缺對照貼上的職缺內容會送至 Google Gemini 分析，只用於當次對照，不保存職缺全文、公司名稱或面談問題；只有履歷沒寫到的條件名稱（例如「Docker 部署」）會寫入履歷主人文件的待補充區。未完成的對照約 30 分鐘後失效。\n• 僅使用履歷擁有者標示為公開的內容。\n• LINE 訊息由 Google Apps Script 處理，問題和檢索片段會送至 Google Gemini。\n• 資料不足的問題會寫入履歷主人的 Google 文件，包含問題文字、原因、時間與次數，供本人維護；不附上 LINE 使用者識別碼。\n• 使用雜湊識別的短期記憶，暫存近期問題及作品指向約 10 分鐘，不保存完整回答；另以雜湊快取短暫保存貼圖意圖與使用時間，避免重複；不儲存對情緒或人格的判斷。輸入「清除對話」可立即清除。LINE 與 Google 本身仍適用各自的資料政策。\n• 使用者識別碼用於處理中動畫及產生短期記憶的雜湊鍵，不保存訪客原始識別碼；主人若設定 LINE 通知，會另存本人的 userId 作為推播收件人。事件識別碼以雜湊形式保存，處理狀態保留約一天以避免重複回覆。\n\n請勿傳送密碼、證件、薪資機密或其他敏感資料。';
+  return '我是 AI 履歷助理，回答可能有誤，重要資訊請向本人確認。\n\n資料使用方式：\n• 邀約填寫內容不交給 AI。未確認草稿暫存約 30 分鐘，可能提早失效；確認後存於履歷主人的私有邀約收件匣，並以 Email 與已設定的 LINE 通知本人；由本人查看、處理或刪除，不作為 RAG 知識。\n• 職缺對照貼上的職缺內容會送至 Google Gemini 分析，只用於當次對照，不保存職缺全文、公司名稱或面談問題；只有履歷沒寫到的條件名稱（例如「Docker 部署」）會寫入履歷主人文件的待補充區。按「補充後通知我」才會保存你的 LINE 識別碼，只用於補充後通知你，通知完成或 30 天後刪除；輸入「取消通知」可隨時取消。未完成的對照約 30 分鐘後失效。\n• 僅使用履歷擁有者標示為公開的內容。\n• LINE 訊息由 Google Apps Script 處理，問題和檢索片段會送至 Google Gemini。\n• 資料不足的問題會寫入履歷主人的 Google 文件，包含問題文字、原因、時間與次數，供本人維護；不附上 LINE 使用者識別碼。\n• 使用雜湊識別的短期記憶，暫存近期問題及作品指向約 10 分鐘，不保存完整回答；另以雜湊快取短暫保存貼圖意圖與使用時間，避免重複；不儲存對情緒或人格的判斷。輸入「清除對話」可立即清除。LINE 與 Google 本身仍適用各自的資料政策。\n• 使用者識別碼用於處理中動畫及產生短期記憶的雜湊鍵，不保存訪客原始識別碼；主人若設定 LINE 通知，會另存本人的 userId 作為推播收件人。事件識別碼以雜湊形式保存，處理狀態保留約一天以避免重複回覆。\n\n請勿傳送密碼、證件、薪資機密或其他敏感資料。';
 }
 
 /**
@@ -2466,6 +2487,9 @@ function handleJobMatch_(event, text, cfg, prepared) {
   var pendingKey = 'pending_' + key;
   function clear() { cache.remove(key); props.deleteProperty(pendingKey); }
   if (/^(?:使用說明|說明|help|隱私|privacy)$/i.test(text)) return null;
+  var watch = /^job:watch:([a-f0-9]{16})$/.exec(text);
+  if (watch && event.type === 'postback') { clear(); return subscribeJobWatch_(userId, watch[1], cfg); }
+  if (/^(?:取消通知|取消補充通知)$/.test(text)) { clear(); return cancelJobWatches_(userId, cfg); }
   if (event.type === 'follow' || /^(?:首頁|選單|回首頁|履歷首頁|home|menu|開始|nav:home|nav:contact|清除對話|重新開始|reset|留下邀約)$/i.test(text) ||
       /^(?:topic|work|invite|contact):/.test(text)) { clear(); return null; }
   var eventId = eventKey_(event), outcomeKey = key + ':' + eventId, outcome;
@@ -2524,6 +2548,8 @@ function handleJobMatch_(event, text, cfg, prepared) {
   // 只把「履歷未提及」的條件名稱回饋給履歷主人；職缺全文、公司名稱與面談問題不寫入文件。
   result.recorded = recordJobMatchGaps_(result.results.filter(function (r) { return r.status !== 'supported'; })
     .map(function (r) { return r.requirement; }), cfg);
+  var pendingNames = result.results.filter(function (r) { return r.status !== 'supported'; }).map(function (r) { return r.requirement; });
+  if (pendingNames.length) result.watchOffer = offerJobWatch_(userId, result.title, pendingNames);
   var messages = jobMatchMessages_(result);
   // 依據來自作品圖片時，附上 v2 的作品圖文卡（最多 5 則訊息，留一則給貼圖）。
   try {
@@ -2558,7 +2584,7 @@ function recordJobMatchGaps_(requirements, cfg) {
     var body = tab.asDocumentTab().getBody();
     extractPublic_(body.getText()); // 公開／私人標記不完整時拒絕寫入。
     var table = feedbackTable_(body), now = Utilities.formatDate(new Date(), 'Asia/Taipei', 'yyyy-MM-dd HH:mm:ss') + '（台北時間）';
-    var reason = '職缺對照時公開履歷未提及這項條件。若你具備此能力且願意公開，可補進公開區後同步；檢索未命中不代表履歷一定缺漏。';
+    var reason = '職缺對照時公開履歷未提及這項條件。若你具備此能力且願意公開，可補進公開區後執行 syncKnowledgeBase；按過「補充後通知我」的 HR 會自動收到你的補充。檢索未命中不代表履歷一定缺漏。';
     requirements.forEach(function (requirement) {
       var label = '職缺條件：' + requirement, row = null, count = 1;
       for (var i = 1; i < table.getNumRows(); i++) {
@@ -2596,6 +2622,14 @@ function analyzeJobPosting_(posting, cfg, prepared) {
   if (source.fingerprint !== index.fingerprint) return { status: 'stale', message: '履歷資料正在等待同步。請稍後再試，或直接與本人聯繫。' };
   var extracted = extractJobRequirements_(posting, cfg);
   if (!extracted.requirements.length) return { status: 'no_requirements', skipped: extracted.skipped };
+  var results = matchRequirements_(extracted, index, cfg);
+  // 分析期間履歷被修改時，不送出依據舊內容的結果。
+  if (readPublicSource_(cfg).fingerprint !== index.fingerprint) return { status: 'stale', message: '履歷資料正在等待同步，請稍後再對照。' };
+  return { status: 'done', title: extracted.title, skipped: extracted.skipped, results: results, index: index, source: source };
+}
+
+/** 逐項檢索履歷並判斷（批次向量 + 一次判斷）；職缺對照與補充後通知共用。 */
+function matchRequirements_(extracted, index, cfg) {
   var vectors = embedQueries_(extracted.requirements.map(function (r) { return r.text; }), cfg);
   var ranking = { minSimilarity: cfg.minSimilarity, topK: JOB_MATCH_LIMITS_.hitsPerRequirement }, evidence = [];
   extracted.requirements.forEach(function (requirement, i) {
@@ -2603,11 +2637,7 @@ function analyzeJobPosting_(posting, cfg, prepared) {
       if (evidence.length < JOB_MATCH_LIMITS_.maxEvidence && !evidence.some(function (e) { return e.id === hit.id; })) evidence.push(hit);
     });
   });
-  var assessed = assessJobRequirements_(extracted, evidence, cfg);
-  var results = validateJobAssessment_(assessed, extracted.requirements, evidence);
-  // 分析期間履歷被修改時，不送出依據舊內容的結果。
-  if (readPublicSource_(cfg).fingerprint !== index.fingerprint) return { status: 'stale', message: '履歷資料正在等待同步，請稍後再對照。' };
-  return { status: 'done', title: extracted.title, skipped: extracted.skipped, results: results, index: index, source: source };
+  return validateJobAssessment_(assessJobRequirements_(extracted, evidence, cfg), extracted.requirements, evidence);
 }
 
 function jobGeminiJson_(instructions, payload, schema, cfg, maxTokens) {
@@ -2707,6 +2737,8 @@ function validateJobAssessment_(assessed, requirements, evidence) {
       return fallback;
     }
     if (!Array.isArray(item.evidence) || !item.evidence.length) return fallback;
+    try { item.evidence = expandLongQuotes_(item.evidence); } catch (_) { return fallback; }
+    if (!item.evidence.length) return fallback;
     var hits = item.evidence.map(function (e) { return e && typeof e === 'object' ? quoteSource_(e.quote, evidence, e.id).hit : null; });
     if (hits.some(function (hit) { return !hit; })) { safeLog_('JOB_MATCH_EVIDENCE_DOWNGRADED'); return fallback; }
     var explanation = clip_(item.explanation, JOB_MATCH_LIMITS_.explanationLength);
@@ -2772,13 +2804,18 @@ function jobMatchMessages_(result) {
     { type: 'box', layout: 'horizontal', spacing: 'sm', contents: [button('換一份職缺', 'job:start'), button('回首頁', 'nav:home')] }])];
 
   // 2. 想當面補充的：對方最需要的行動項目，放在第二張。
-  if (pending.length) bubbles.push(bubble('這些我想當面補充', '#8A5300', pending.reduce(function (list, r, i) {
-    if (i) list.push(separator());
-    list.push(text(r.requirement + tag(r), 'md', '#143D35', true, i ? 'lg' : null), text(r.explanation, 'xs', '#687770', false),
-      { type: 'box', layout: 'vertical', margin: 'sm', backgroundColor: '#FBF3E2', cornerRadius: '8px', paddingAll: '10px',
-        contents: [text('你可以問我：', 'xs', '#8A5300', true), text(r.question, 'sm', '#6B3F02', false)] });
-    return list;
-  }, [])));
+  if (pending.length) {
+    var pendingBody = pending.reduce(function (list, r, i) {
+      if (i) list.push(separator());
+      list.push(text(r.requirement + tag(r), 'md', '#143D35', true, i ? 'lg' : null), text(r.explanation, 'xs', '#687770', false),
+        { type: 'box', layout: 'vertical', margin: 'sm', backgroundColor: '#FBF3E2', cornerRadius: '8px', paddingAll: '10px',
+          contents: [text('你可以問我：', 'xs', '#8A5300', true), text(r.question, 'sm', '#6B3F02', false)] });
+      return list;
+    }, []);
+    if (result.watchOffer) pendingBody.push(separator(), text('不想等到面談？按「補充後通知我」，我把這些補充到履歷後，會在 LINE 告訴你。為此會保存你的 LINE 識別碼，通知完成或 30 天後刪除。', 'xs', '#687770', false, 'md'));
+    bubbles.push(bubble('這些我想當面補充', '#8A5300', pendingBody,
+      result.watchOffer ? [button('🔔 補充後通知我', 'job:watch:' + result.watchOffer, true)] : null));
+  }
 
   // 3. 我履歷寫過的：附已核對的原文；「問我這項」送出一般問題，交給 v2 問答與引用驗證接續回答。
   if (supported.length) bubbles.push(bubble('我履歷寫過的', '#1E6B4F', supported.reduce(function (list, r, i) {
@@ -2787,15 +2824,140 @@ function jobMatchMessages_(result) {
     list.push(text(r.requirement + tag(r), 'md', '#143D35', true, i ? 'lg' : null),
       { type: 'box', layout: 'vertical', margin: 'sm', backgroundColor: '#EEF5F0', cornerRadius: '8px', paddingAll: '10px',
         contents: [text('「' + r.quote + '」', 'sm', '#31483D', false)] },
-      { type: 'box', layout: 'horizontal', margin: 'sm', contents: [
-        text('出處：' + r.sources.join('、'), 'xs', '#687770', false),
-        { type: 'text', text: '問我這項 ›', size: 'sm', color: '#23735B', weight: 'bold', align: 'end', flex: 0,
-          action: { type: 'message', label: '問我這項', text: ask } }] });
+      text('出處：' + r.sources.join('、'), 'xs', '#687770', false),
+      { type: 'button', height: 'sm', style: 'secondary', margin: 'sm', action: { type: 'message', label: '💬 問我這項', text: ask } });
     return list;
   }, [])));
 
   return [{ type: 'flex', altText: Array.from('職缺對照｜' + result.title + '｜寫過 ' + supported.length + ' 項・想當面聊 ' + pending.length + ' 項').slice(0, 300).join(''),
     quickReply: quickReply_(), contents: { type: 'carousel', contents: bubbles } }];
+}
+
+/**
+ * 【補充後通知 HR】
+ * 對照結果有「想當面補充」的條件時，HR 可按「補充後通知我」。按下才保存他的 LINE 識別碼（推播必需），
+ * 連同職缺名稱與待補充的條件名稱存在主人的私有管理檔，不寫入 Doc、不交給 AI；通知完成或 30 天後刪除。
+ * 主人補充履歷並執行 syncKnowledgeBase 後，程式重新比對這些條件；有新依據的才合併成一則 LINE 推播。
+ */
+var JOB_WATCH_LIMITS_ = { days: 30, perVisitor: 3, total: 50, perRun: 10, offerSeconds: 1800 };
+
+function jobWatchOfferKey_(userId) { return 'jobwatchoffer:' + sha256_(ScriptApp.getScriptId() + ':' + userId); }
+
+/** 對照完成時暫存「可訂閱」的條件 30 分鐘；HR 沒按就不保存任何識別碼。 */
+function offerJobWatch_(userId, title, requirements) {
+  var id = sha256_(Utilities.getUuid()).slice(0, 16);
+  CacheService.getScriptCache().put(jobWatchOfferKey_(userId), JSON.stringify({ id: id, title: title, requirements: requirements,
+    expiresAt: Date.now() + JOB_WATCH_LIMITS_.offerSeconds * 1000 }), JOB_WATCH_LIMITS_.offerSeconds);
+  return id;
+}
+
+function pruneJobWatches_(store) {
+  var watches = store.jobWatches || {}, now = Date.now();
+  Object.keys(watches).forEach(function (id) {
+    var w = watches[id];
+    if (!w || !(w.expiresAt > now) || !Array.isArray(w.requirements) || !w.requirements.length) delete watches[id];
+  });
+  store.jobWatches = watches;
+  return watches;
+}
+
+function subscribeJobWatch_(userId, offerId, cfg) {
+  var offer;
+  try { offer = JSON.parse(CacheService.getScriptCache().get(jobWatchOfferKey_(userId)) || 'null'); } catch (_) {}
+  if (!offer || offer.id !== offerId || !(offer.expiresAt > Date.now())) {
+    return [textMessage_('這個通知選項已過期（30 分鐘內有效）。可以再貼一次職缺，或直接使用「聯繫本人」。')];
+  }
+  var outcome;
+  try {
+    outcome = updatePortfolioStore_(cfg, function (store) {
+      var watches = pruneJobWatches_(store), mine = Object.keys(watches).filter(function (id) { return watches[id].userId === userId; });
+      if (watches[offer.id]) return 'exists';
+      if (mine.length >= JOB_WATCH_LIMITS_.perVisitor || Object.keys(watches).length >= JOB_WATCH_LIMITS_.total) return 'full';
+      watches[offer.id] = { id: offer.id, userId: userId, title: offer.title, requirements: offer.requirements,
+        createdAt: new Date().toISOString(), expiresAt: Date.now() + JOB_WATCH_LIMITS_.days * 86400000 };
+      return 'added';
+    });
+  } catch (error) {
+    safeLog_(errorCode_(error));
+    return [textMessage_('通知設定暫時沒有保存成功，請稍後再按一次，或直接使用「聯繫本人」。')];
+  }
+  if (outcome === 'full') return [textMessage_('目前等待通知的職缺已達上限。你可以先使用「聯繫本人」或「留下邀約」直接問我。')];
+  // 選項保留到 30 分鐘到期：LINE 回覆失敗重送時，同一按鈕仍回覆成功（'exists'），不會重複保存。
+  return [textMessage_('好的！「' + offer.title + '」中這 ' + offer.requirements.length + ' 項：\n' +
+    offer.requirements.map(function (r) { return '• ' + r; }).join('\n') +
+    '\n\n我補充到履歷後，會在這裡通知你（' + JOB_WATCH_LIMITS_.days + ' 天內有效）。為了通知你，我保存了你的 LINE 識別碼，通知完成或到期後就會刪除；輸入「取消通知」可隨時取消。')];
+}
+
+function cancelJobWatches_(userId, cfg) {
+  var removed = 0;
+  try {
+    removed = updatePortfolioStore_(cfg, function (store) {
+      var watches = pruneJobWatches_(store), count = 0;
+      Object.keys(watches).forEach(function (id) { if (watches[id].userId === userId) { delete watches[id]; count++; } });
+      return count;
+    });
+  } catch (error) { safeLog_(errorCode_(error)); return [textMessage_('暫時無法取消，請稍後再試。')]; }
+  return [textMessage_(removed ? '已取消 ' + removed + ' 份職缺的補充通知，並刪除保存的 LINE 識別碼。' : '目前沒有等待中的補充通知。')];
+}
+
+/** 以雜湊產生 UUID 格式的 X-Line-Retry-Key：同一批補充重送時，LINE 不會重複推播。 */
+function retryKeyFrom_(text) {
+  var h = sha256_(text);
+  return [h.slice(0, 8), h.slice(8, 12), '4' + h.slice(13, 16), '8' + h.slice(17, 20), h.slice(20, 32)].join('-');
+}
+
+/**
+ * 主人補充並同步後執行：逐份重新比對等待中的條件，有新依據才推播。每次最多處理 10 份，避免逾時與額度暴增。
+ * 推播成功才移除已通知的條件；全部通知完就刪除整筆（含 LINE 識別碼）。
+ */
+function notifyJobMatchFollowups_(cfg) {
+  var store = loadPortfolioStore_(cfg), watches = Object.keys(store.jobWatches || {}).map(function (id) { return store.jobWatches[id]; })
+    .filter(function (w) { return w && w.expiresAt > Date.now() && Array.isArray(w.requirements) && w.requirements.length; })
+    .sort(function (a, b) { return String(a.createdAt).localeCompare(String(b.createdAt)); });
+  var expired = Object.keys(store.jobWatches || {}).length - watches.length;
+  if (!watches.length) {
+    if (expired) updatePortfolioStore_(cfg, function (s) { pruneJobWatches_(s); });
+    return { status: 'ok', waiting: 0, notified: 0 };
+  }
+  var index = loadIndex_(cfg);
+  if (!index) return { status: 'index_not_ready', waiting: watches.length, notified: 0 };
+  if (readPublicSource_(cfg).fingerprint !== index.fingerprint) return { status: 'stale', waiting: watches.length, notified: 0 };
+  var delivered = [];
+  watches.slice(0, JOB_WATCH_LIMITS_.perRun).forEach(function (w) {
+    try {
+      var requirements = w.requirements.map(function (text, i) { return { id: 'R' + (i + 1), text: text, kind: 'must' }; });
+      var found = matchRequirements_({ title: w.title, requirements: requirements }, index, cfg)
+        .filter(function (r) { return r.status === 'supported'; });
+      if (!found.length) return;
+      var left = w.requirements.filter(function (text) { return !found.some(function (r) { return r.requirement === text; }); });
+      var text = '你好！你之前用職缺對照問過「' + w.title + '」，我已經補充到履歷了：\n\n' + found.map(function (r) {
+        return '✓ ' + r.requirement + '\n「' + r.quote + '」（出處：' + r.sources.join('、') + '）';
+      }).join('\n\n') + (left.length ? '\n\n還在整理中：' + left.join('、') : '') +
+        '\n\n以上是我自己履歷裡寫的內容，歡迎面談時直接確認。想進一步聊聊，可以輸入「聯繫本人」。';
+      var state = sendOwnerLineText_(w.userId, Array.from(text).slice(0, 4500).join(''), cfg,
+        retryKeyFrom_(w.id + ':' + found.map(function (r) { return r.requirement; }).join('|')));
+      if (state.status === 'sent') delivered.push({ id: w.id, answered: found.map(function (r) { return r.requirement; }) });
+      else safeLog_('JOB_WATCH_PUSH_' + String(state.status).toUpperCase());
+    } catch (error) { safeLog_(errorCode_(error)); }
+  });
+  updatePortfolioStore_(cfg, function (s) {
+    var all = pruneJobWatches_(s);
+    delivered.forEach(function (d) {
+      var w = all[d.id];
+      if (!w) return;
+      w.requirements = w.requirements.filter(function (text) { return d.answered.indexOf(text) < 0; });
+      if (!w.requirements.length) delete all[d.id];
+    });
+  });
+  return { status: 'ok', waiting: watches.length, notified: delivered.length };
+}
+
+/** 主人手動入口：補充履歷並同步後，也可單獨執行來通知等待中的 HR。syncKnowledgeBase 成功後會自動呼叫。 */
+function notifyJobMatchFollowups() {
+  requireOwner_();
+  var result = notifyJobMatchFollowups_(config_());
+  console.log(JSON.stringify(result));
+  return result;
 }
 
 
@@ -3313,6 +3475,11 @@ function handleEvent_(event, cfg) {
         MESSAGE_TOPICS_ = [];
         messages = [textMessage_(ragErrorMessage_(error))];
       }
+    }
+    // 訪客用一般提問詢問職缺適配時，提示可以整份貼上做職缺對照（不多呼叫 AI）。
+    if (conversation && messages.length < 4 && !/^關於「/.test(text) &&
+        /職缺|職務|工作條件|JD|適合.{0,6}(?:工作|職位|職務|這份)|符合.{0,8}(?:條件|職)/i.test(text)) {
+      messages = messages.concat([textMessage_('💡 手上有職缺嗎？輸入「職缺對照」並貼上整份職缺，我會逐項對照我的履歷，也會列出可以當面問我的問題。')]);
     }
     // 先有正確的內容／操作結果，再決定貼圖；錯誤、草稿及首頁不因裝飾多加一張。
     if (conversation) dialogueIntent = dialogueStickerIntent_(text, conversation);

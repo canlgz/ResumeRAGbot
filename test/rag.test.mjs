@@ -207,3 +207,18 @@ test('complete question path retrieves, generates, validates evidence, and refus
   };
   assert.match(gas.answerQuestion_('專案成果', gas.config_(), 'visitor'), /等待同步/);
 });
+
+test('long multi-line quotes are checked line by line instead of failing as 0% coverage', () => {
+  const { gas } = createGas();
+  const lines = ['Python：使用 pandas 整理 CSV 與 Excel 資料，撰寫欄位檢查、資料合併與排程腳本。', 'SQL：使用 PostgreSQL 撰寫 JOIN、CTE 與視窗函式，完成訂單核對、彙總報表與異常資料查詢。',
+    'Google Apps Script：串接 Google Docs、Google Sheets、Google Drive，建立時間觸發器與 Web App。', 'AI 與知識檢索：具備文件切段、文字向量、相似度檢索、來源標示與問答驗收經驗。',
+    'API 整合：使用 REST API 與 JSON 串接 LINE Messaging API 和 Gemini API，處理錯誤重試與逾時。',
+    '資料視覺化：使用 Looker Studio 與 Google Sheets 製作營運儀表板，每週自動更新訂單、退貨與客服回覆時間等指標。',
+    '版本控制與協作：使用 Git 與 GitHub 管理程式碼，撰寫 README 與操作文件，並以 Pull Request 進行程式碼審查。'];
+  const hits = [{ id: 'S1', section: '專業技能', text: lines.join('\n') }];
+  const whole = lines.join('\n'); assert(whole.length > 300);
+  const ok = gas.validateAnswer_({ grounded: true, answer: '我會 Python、SQL 與 GAS。', evidence: [{ id: 'S1', quote: whole }] }, hits);
+  assert.equal(ok.status, 'answered'); assert.equal(ok.source, '資料來源：專業技能');
+  const forged = lines.concat(['Kubernetes：管理三百台叢集並主導雲端遷移，節省一半成本。']).join('\n'); assert(forged.length > 300);
+  assert.throws(() => gas.validateAnswer_({ grounded: true, answer: '我會 Kubernetes。', evidence: [{ id: 'S1', quote: forged }] }, hits), /ANSWER_INVALID_EVIDENCE/);
+});
