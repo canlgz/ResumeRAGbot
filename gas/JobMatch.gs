@@ -209,7 +209,7 @@ function jobGeminiJson_(instructions, payload, schema, cfg, maxTokens) {
     systemInstruction: { parts: [{ text: instructions }] },
     contents: [{ role: 'user', parts: [{ text: JSON.stringify(payload) }] }],
     generationConfig: { temperature: 0.1, maxOutputTokens: maxTokens, responseMimeType: 'application/json', responseSchema: schema }
-  }, cfg, false);
+  }, cfg, true); // 429／5xx 暫時錯誤自動重試（最多 2 次，間隔 0.6、1.2 秒），仍失敗才請訪客重貼。
   var candidate = data && data.candidates && data.candidates[0];
   if (!candidate || candidate.finishReason !== 'STOP' || !candidate.content) throw new Error('ANSWER_INCOMPLETE');
   var text = (candidate.content.parts || []).filter(function (p) { return !p.thought && p.text; }).map(function (p) { return p.text; }).join('');
@@ -253,7 +253,7 @@ function extractJobRequirements_(posting, cfg) {
 function embedQueries_(texts, cfg) {
   var data = geminiRequest_(cfg.embeddingModel, 'batchEmbedContents', {
     requests: texts.map(function (text) { return embeddingRequest_(text, 'RETRIEVAL_QUERY', '', cfg); })
-  }, cfg, false);
+  }, cfg, true);
   if (!data || !Array.isArray(data.embeddings) || data.embeddings.length !== texts.length) throw new Error('INVALID_EMBEDDING_BATCH');
   return data.embeddings.map(function (e) { return normalizeVector_(e && e.values, cfg.dimensions); });
 }

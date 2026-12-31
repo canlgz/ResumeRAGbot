@@ -258,3 +258,15 @@ test('job-fit questions in normal Q&A get a hint about job match; ask-this quest
   assert(!f.send('關於「熟悉 Java」，可以具體說說你做過什麼、成果如何嗎？').some(m => /手上有職缺嗎/.test(m.text || '')));
   assert(!f.send('你會 Python 嗎？').some(m => /手上有職缺嗎/.test(m.text || '')));
 });
+
+test('temporary Gemini 503s are retried automatically; persistent failures still keep the draft', () => {
+  let failures = 2;
+  const f = setup({ extract: call => failures-- > 0 ? { status: 503, body: {} } : candidate({ title: 'AI 自動化工程師', skippedUnrelated: 0,
+    requirements: [{ text: '熟悉 Python 自動化', kind: 'must' }] }), assess: watchAssess });
+  f.send('職缺對照');
+  const messages = f.send(posting);
+  assert.equal(messages[0].type, 'flex', 'two 503s then success: result delivered without asking the visitor to repaste');
+  assert.equal(f.state.calls.filter(isExtract).length, 3);
+  const g = setup({ extract: () => ({ status: 503, body: {} }) }); g.send('職缺對照');
+  assert.match(g.send(posting)[0].text, /HTTP 503[\s\S]*仍在進行中/); assert.equal(g.state.calls.filter(isExtract).length, 3); assert(draft(g));
+});
