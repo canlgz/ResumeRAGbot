@@ -210,7 +210,7 @@ test('HR opts in to follow-ups; after the owner adds a skill and syncs, one comb
   assert.match(JSON.stringify(card.contents.contents[1]), /保存你的 LINE 識別碼，通知完成或 30 天後刪除/);
   assert.equal(Object.keys(watches(f)).length, 0, 'nothing stored before the HR presses the button');
   const reply = f.send(data, { post: true })[0].text;
-  assert.match(reply, /我補充到履歷後，會在這裡通知你/); assert.match(reply, /熟悉 Java/);
+  assert.match(reply, /^好的！等我把這 3 項補進履歷，就會在這裡通知你 🔔\n• 具 LINE Bot 開發經驗\n• 熟悉 Java\n• 英文溝通能力佳\n\n（30 天內有效/); assert.match(reply, /輸入「取消通知」可隨時取消）$/);
   const [stored] = Object.values(watches(f));
   assert.equal(stored.userId, 'hr-1'); assert.deepEqual([...stored.requirements], ['具 LINE Bot 開發經驗', '熟悉 Java', '英文溝通能力佳']);
   assert(!JSON.stringify(watches(f)).includes('青禾科技'), 'posting text is never stored');

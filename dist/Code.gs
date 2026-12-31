@@ -2883,9 +2883,12 @@ function subscribeJobWatch_(userId, offerId, cfg) {
   }
   if (outcome === 'full') return [textMessage_('目前等待通知的職缺已達上限。你可以先使用「聯繫本人」或「留下邀約」直接問我。')];
   // 選項保留到 30 分鐘到期：LINE 回覆失敗重送時，同一按鈕仍回覆成功（'exists'），不會重複保存。
-  return [textMessage_('好的！「' + offer.title + '」中這 ' + offer.requirements.length + ' 項：\n' +
-    offer.requirements.map(function (r) { return '• ' + r; }).join('\n') +
-    '\n\n我補充到履歷後，會在這裡通知你（' + JOB_WATCH_LIMITS_.days + ' 天內有效）。為了通知你，我保存了你的 LINE 識別碼，通知完成或到期後就會刪除；輸入「取消通知」可隨時取消。')];
+  // 保存識別碼的完整說明已寫在按鈕上方；這裡只留一句簡短提醒，讓重點留在「會通知你」。
+  var items = offer.requirements.length === 1 ? '「' + offer.requirements[0] + '」' :
+    '這 ' + offer.requirements.length + ' 項';
+  return [textMessage_('好的！等我把' + items + '補進履歷，就會在這裡通知你 🔔' +
+    (offer.requirements.length > 1 ? '\n' + offer.requirements.map(function (r) { return '• ' + r; }).join('\n') : '') +
+    '\n\n（' + JOB_WATCH_LIMITS_.days + ' 天內有效，通知完成或到期後刪除你的資料；輸入「取消通知」可隨時取消）')];
 }
 
 function cancelJobWatches_(userId, cfg) {
