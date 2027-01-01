@@ -2559,11 +2559,8 @@ function handleJobMatch_(event, text, cfg, prepared) {
       if (works) messages.push(works);
     }
   } catch (error) { safeLog_(errorCode_(error)); }
-  remember(messages);
-  // 多數條件履歷都寫過時，用 v2 的「能力評估」貼圖；重送時沿用快取結果、不再加貼圖。
-  var supportedCount = result.results.filter(function (r) { return r.status === 'supported'; }).length;
-  if (supportedCount && supportedCount * 2 >= result.results.length) messages.jobIntent = 'capability';
-  return messages;
+  // 對照結果不加貼圖，讓卡片就是最後一則訊息。
+  return remember(messages);
 }
 
 /**
@@ -3556,7 +3553,6 @@ function handleEvent_(event, cfg) {
     }
     // 先有正確的內容／操作結果，再決定貼圖；錯誤、草稿及首頁不因裝飾多加一張。
     if (conversation) dialogueIntent = dialogueStickerIntent_(text, conversation);
-    else if (jobMatched && messages.jobIntent) dialogueIntent = messages.jobIntent;
     // 職缺全文可能含「邀請面試」等字樣，不能因此替對照結果加上聯繫貼圖。
     else if (cfg.enabled && !jobMatched && messages[0] && messages[0].type === 'flex' && (text === 'nav:contact' || contactIntent_(text))) dialogueIntent = 'contact';
     else if (messages[0] && /^邀約已存入/.test(messages[0].text || '')) dialogueIntent = 'invitation_received';

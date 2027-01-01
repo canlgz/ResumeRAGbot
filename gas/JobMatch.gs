@@ -123,11 +123,8 @@ function handleJobMatch_(event, text, cfg, prepared) {
       if (works) messages.push(works);
     }
   } catch (error) { safeLog_(errorCode_(error)); }
-  remember(messages);
-  // 多數條件履歷都寫過時，用 v2 的「能力評估」貼圖；重送時沿用快取結果、不再加貼圖。
-  var supportedCount = result.results.filter(function (r) { return r.status === 'supported'; }).length;
-  if (supportedCount && supportedCount * 2 >= result.results.length) messages.jobIntent = 'capability';
-  return messages;
+  // 對照結果不加貼圖，讓卡片就是最後一則訊息。
+  return remember(messages);
 }
 
 /**

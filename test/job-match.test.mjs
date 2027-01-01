@@ -120,7 +120,7 @@ test('ask-this buttons show the question and are answered by v2 Q&A', () => {
   assert(!f.state.text.includes('ask:'), 'feedback never records the raw postback data');
 });
 
-test('evidence from portfolio images attaches the v2 work card; mostly-mentioned results add the capability sticker', () => {
+test('evidence from portfolio images attaches the v2 work card; job match results never add a sticker', () => {
   const f = setup({ assess: (call, payload) => candidate({ results: payload.requirements.map(r => ({ requirementId: r.id, status: 'supported',
     explanation: '履歷有寫。', interviewQuestion: '', evidence: [{ id: payload.evidence[0].id, quote: payload.evidence[0].text.slice(0, 20) }] })) }) });
   const rank = f.gas.rankChunks_, seen = [];
@@ -129,7 +129,7 @@ test('evidence from portfolio images attaches the v2 work card; mostly-mentioned
   f.gas.portfolioMessage_ = entries => entries.length ? { type: 'flex', altText: '作品卡測試', contents: {} } : null;
   f.send('職缺對照'); const messages = f.send(posting);
   assert.equal(messages[1].altText, '作品卡測試'); assert.equal(JSON.stringify(seen[0]), JSON.stringify(['k'.repeat(64)]));
-  assert.deepEqual(messages.filter(m => m.type === 'sticker').map(m => m.stickerId), ['52002735']);
+  assert.equal(messages.filter(m => m.type === 'sticker').length, 0);
   assert.match(JSON.stringify(messages[0]), /我的履歷都有寫到/);
 });
 
