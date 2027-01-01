@@ -60,14 +60,21 @@ test('job match shows a checklist, unmentioned items with questions, verified qu
   const card = messages[0], raw = JSON.stringify(card), [overview, pending, written] = card.contents.contents;
   assert.equal(card.type, 'flex'); assert.equal(card.contents.contents.length, 3);
   assert.match(JSON.stringify(overview), /職缺對照・1 \/ 3/);
-  assert.match(JSON.stringify(overview), /這份職缺的 4 項條件，我的履歷寫過 1 項，另外 3 項想當面跟你聊/);
+  assert.match(JSON.stringify(overview), /我的履歷寫過 1 項，另外 3 項想當面跟你聊/);
   assert.match(JSON.stringify(overview), /寫過 1.*想當面聊 3/);
   for (const item of ['熟悉 Python 自動化', '具 LINE Bot 開發經驗', '熟悉 Java', '英文溝通能力佳（加分）']) assert(JSON.stringify(overview).includes(item), item);
-  assert.match(JSON.stringify(overview), /以上是我自己履歷裡寫的內容，不是第三方驗證/);
+  assert.match(JSON.stringify(overview), /以上是我自己履歷寫的內容，不是第三方驗證/);
   assert.match(JSON.stringify(overview), /有 2 項與職務無關的條件/, 'model-skipped plus program-filtered age requirement');
   assert.match(JSON.stringify(overview), /沒寫到的 3 項我已經記下來/);
   const buttons = JSON.stringify(overview.footer);
-  for (const data of ['invite:start', 'job:start', 'nav:home']) assert(buttons.includes(data), data);
+  for (const data of ['invite:start', 'job:start']) assert(buttons.includes(data), data);
+  assert(!buttons.includes('displayText'), 'v3 buttons do not echo their label into the chat');
+  const copy = JSON.stringify(overview.footer).match(/"type":"clipboard","label":"📋 複製摘要","clipboardText":"([^"]+)"/);
+  assert(copy, 'copy-summary clipboard button');
+  const summary = JSON.parse('"' + copy[1] + '"');
+  assert.match(summary, /^【職缺對照】AI 自動化工程師\n履歷寫過（1）：熟悉 Python 自動化\n想當面補充（3）：具 LINE Bot 開發經驗、熟悉 Java、英文溝通能力佳\n建議面談問題：\n• /);
+  assert.match(summary, /非第三方驗證）$/); assert(summary.length <= 1000);
+  for (const b of card.contents.contents) assert(JSON.stringify(b.body).split('"type":"separator"').length - 1 <= 4, 'at most 3 items per card');
   assert.match(JSON.stringify(pending), /這些我想當面補充・2 \/ 3/);
   assert.match(JSON.stringify(pending), /你可以問我：.*請分享與「英文溝通能力佳」相關的經驗或作品/);
   assert.match(JSON.stringify(pending), /是否有 Java 專案經驗/);
@@ -99,15 +106,18 @@ test('a feedback write failure never blocks the job match result', () => {
   assert.match(raw, /想當面聊 3/); assert(!raw.includes('我已經記下來'));
 });
 
-test('ask-this buttons send an ordinary first-person question into v2 Q&A', () => {
+test('ask-this buttons are silent postbacks answered by v2 Q&A', () => {
   const f = setup(); f.send('職缺對照'); const card = f.send(posting)[0], written = card.contents.contents[2];
-  const ask = JSON.stringify(written).match(/"action":\{"type":"message","label":"💬 問我這項","text":"([^"]+)"/);
-  assert(ask, 'message action present'); assert.match(ask[1], /關於「熟悉 Python 自動化」，可以具體說說你做過什麼/);
+  const action = JSON.stringify(written).match(/"action":\{"type":"postback","label":"💬 問我這項","data":"(ask:[^"]+)"\}/);
+  assert(action, 'postback without displayText'); assert.equal(action[1], 'ask:熟悉 Python 自動化');
   const before = f.state.calls.filter(c => c.url.endsWith(':generateContent')).length;
-  f.send(ask[1]);
+  const reply = f.send(action[1], { post: true });
   const after = f.state.calls.filter(c => c.url.endsWith(':generateContent'));
   assert.equal(after.length - before, 1, 'one normal RAG answer, not a new job match');
   assert(!after.slice(before).some(c => isExtract(c) || isAssess(c)));
+  assert.match(JSON.parse(after.at(-1).body.contents[0].parts[0].text).question, /^關於「熟悉 Python 自動化」，可以具體說說你做過什麼/);
+  assert(!reply.some(m => /手上有職缺嗎/.test(m.text || '')), 'no job-match hint on ask-this answers');
+  assert(!f.state.text.includes('ask:'), 'feedback never records the raw postback data');
 });
 
 test('evidence from portfolio images attaches the v2 work card; mostly-mentioned results add the capability sticker', () => {
@@ -207,7 +217,7 @@ test('HR opts in to follow-ups; after the owner adds a skill and syncs, one comb
   const f = setup({ assess: watchAssess }); f.send('職缺對照');
   const card = f.send(posting)[0], data = watchButton(card);
   assert(data, 'pending card offers 補充後通知我');
-  assert.match(JSON.stringify(card.contents.contents[1]), /保存你的 LINE 識別碼，通知完成或 30 天後刪除/);
+  assert.match(JSON.stringify(card.contents.contents[1]), /按下才會保存你的 LINE 識別碼，補充後通知你，通知完成或 30 天後刪除/);
   assert.equal(Object.keys(watches(f)).length, 0, 'nothing stored before the HR presses the button');
   const reply = f.send(data, { post: true })[0].text;
   assert.match(reply, /^好的！等我把這 3 項補進履歷，就會在這裡通知你 🔔\n• 具 LINE Bot 開發經驗\n• 熟悉 Java\n• 英文溝通能力佳\n\n（30 天內有效/); assert.match(reply, /輸入「取消通知」可隨時取消）$/);
@@ -221,9 +231,11 @@ test('HR opts in to follow-ups; after the owner adds a skill and syncs, one comb
   assert.equal(result.jobFollowups.notified, 1);
   const [push] = pushes(f);
   assert.equal(push.body.to, 'hr-1'); assert.match(push.headers['X-Line-Retry-Key'], /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-8[0-9a-f]{3}-[0-9a-f]{12}$/);
-  const text = push.body.messages[0].text;
-  assert.match(text, /你之前用職缺對照問過「AI 自動化工程師」/); assert.match(text, /✓ 熟悉 Java\n「Java Spring」（出處：後端開發）/);
-  assert.match(text, /還在整理中：具 LINE Bot 開發經驗、英文溝通能力佳/); assert.match(text, /不是第三方驗證|歡迎面談時直接確認/);
+  assert.equal(push.body.messages.length, 1); assert.equal(push.body.messages[0].type, 'flex', 'one card counts as one push');
+  const text = JSON.stringify(push.body.messages[0]);
+  assert.match(text, /你之前用職缺對照問過「AI 自動化工程師」/); assert.match(text, /✓ 熟悉 Java/); assert.match(text, /「Java Spring」/); assert.match(text, /出處：後端開發/);
+  assert.match(text, /還在整理中：具 LINE Bot 開發經驗、英文溝通能力佳/); assert.match(text, /歡迎面談時直接確認/);
+  assert.match(text, /"data":"ask:熟悉 Java"/); assert.match(text, /nav:contact/);
   assert.deepEqual([...Object.values(watches(f))[0].requirements], ['具 LINE Bot 開發經驗', '英文溝通能力佳']);
   f.gas.syncKnowledgeBase(); assert.equal(pushes(f).length, 1, 'nothing new, no extra push');
 });

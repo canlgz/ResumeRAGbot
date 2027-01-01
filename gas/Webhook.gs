@@ -121,6 +121,9 @@ function handleEvent_(event, cfg) {
     var text = event.type === 'message' && event.message && event.message.type === 'text' ? event.message.text : '';
     if (event.type === 'postback') text = event.postback && event.postback.data || '';
     text = typeof text === 'string' ? text.trim() : '';
+    // v3「問我這項」：postback 不在聊天室多送一句問句，這裡轉成一般問題交給 v2 問答。
+    var askMatch = event.type === 'postback' && /^ask:([^\n]{1,60})$/.exec(text), asked = askMatch ? askMatch[1] : null;
+    var askedQuestion = asked ? '關於「' + asked + '」，可以具體說說你做過什麼、成果如何嗎？' : null;
     var prepared = null;
     if (cfg.enabled) {
       try {
@@ -163,8 +166,8 @@ function handleEvent_(event, cfg) {
       try {
         var selected = /^work:([a-f0-9]{64})$/.exec(text);
         var selectedTopic = /^topic:([a-f0-9]{16})$/.exec(text);
-        var question = selected ? '請介紹這件作品的可見內容，以及履歷明確記載的本人角色。' : selectedTopic ? '請介紹所選主題的履歷內容。' : questions[text] || text;
-        conversation = answerLineConversation_(question, cfg, selected ? '詢問選定作品' : text,
+        var question = askedQuestion || (selected ? '請介紹這件作品的可見內容，以及履歷明確記載的本人角色。' : selectedTopic ? '請介紹所選主題的履歷內容。' : questions[text] || text);
+        conversation = answerLineConversation_(question, cfg, askedQuestion || (selected ? '詢問選定作品' : text),
           event.source.userId, selected && selected[1], /^(作品圖庫|作品集|gallery)$/i.test(text), selectedTopic && selectedTopic[1], prepared);
         messages = conversation.messages;
       }
@@ -175,7 +178,7 @@ function handleEvent_(event, cfg) {
       }
     }
     // 訪客用一般提問詢問職缺適配時，提示可以整份貼上做職缺對照（不多呼叫 AI）。
-    if (conversation && messages.length < 4 && !/^關於「/.test(text) &&
+    if (conversation && !asked && messages.length < 4 && !/^關於「/.test(text) &&
         /職缺|職務|工作條件|JD|適合.{0,6}(?:工作|職位|職務|這份)|符合.{0,8}(?:條件|職)/i.test(text)) {
       messages = messages.concat([textMessage_('💡 手上有職缺嗎？輸入「職缺對照」並貼上整份職缺，我會逐項對照我的履歷，也會列出可以當面問我的問題。')]);
     }

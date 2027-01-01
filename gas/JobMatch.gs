@@ -55,7 +55,7 @@ function handleJobMatch_(event, text, cfg, prepared) {
   if (watch && event.type === 'postback') { clear(); return subscribeJobWatch_(userId, watch[1], cfg); }
   if (/^(?:取消通知|取消補充通知)$/.test(text)) { clear(); return cancelJobWatches_(userId, cfg); }
   if (event.type === 'follow' || /^(?:首頁|選單|回首頁|履歷首頁|home|menu|開始|nav:home|nav:contact|清除對話|重新開始|reset|留下邀約)$/i.test(text) ||
-      /^(?:topic|work|invite|contact):/.test(text)) { clear(); return null; }
+      /^(?:topic|work|invite|contact|ask):/.test(text)) { clear(); return null; }
   var eventId = eventKey_(event), outcomeKey = key + ':' + eventId, outcome;
   // LINE 回覆失敗而重送同一事件時，沿用已完成的結果，不重新呼叫 AI，也不把職缺落入一般問答。
   try { outcome = JSON.parse(cache.get(outcomeKey) || 'null'); } catch (_) {}
@@ -319,82 +319,150 @@ function validateJobAssessment_(assessed, requirements, evidence) {
 /**
  * 組成結果：一組 Flex carousel，依序為總覽（條件清單＋按鈕）、想當面補充的（面談問題）、我履歷寫過的（附原文與「問我這項」）。
  * 沿用 v2 以第一人稱代表履歷主人說話；同時誠實說明這是本人提供的履歷，不是第三方驗證。
+ * LINE 不會自動捲到新訊息，所以每張卡片盡量短（每張最多 3 項），點按鈕時仍看得到下方的新回覆。
  */
+var JOB_CARD_ITEMS_ = 3;
+
+function jobText_(value, size, color, bold, margin) {
+  var node = { type: 'text', text: String(value), size: size, color: color, weight: bold ? 'bold' : 'regular', wrap: true };
+  if (margin) node.margin = margin;
+  return node;
+}
+
+function jobButton_(label, data, primary) {
+  return { type: 'button', height: 'sm', style: primary ? 'primary' : 'secondary', color: primary ? '#23735B' : undefined,
+    action: { type: 'postback', label: label, data: data } }; // 不帶 displayText：聊天室不重複一次按鈕文字，回饋來自 bot 的回覆。
+}
+
+/** 「問我這項」：postback 不在聊天室多送一句長問句；由 Webhook 轉成一般問題交給 v2 問答。 */
+function jobAskButton_(requirement) {
+  return { type: 'button', height: 'sm', style: 'secondary', margin: 'sm',
+    action: { type: 'postback', label: '💬 問我這項', data: 'ask:' + Array.from(requirement).slice(0, 60).join('') } };
+}
+
+/** 履歷原文框：原文與出處放在同一框內，少佔一行。 */
+function jobQuoteBox_(r) {
+  return { type: 'box', layout: 'vertical', margin: 'sm', backgroundColor: '#EEF5F0', cornerRadius: '8px', paddingAll: '8px', spacing: 'xs',
+    contents: [jobText_('「' + r.quote + '」', 'xs', '#31483D', false), jobText_('出處：' + r.sources.join('、'), 'xxs', '#687770', false)] };
+}
+
+/** 給 HR 轉寄主管的純文字摘要（LINE clipboard 上限 1000 字）。 */
+function jobMatchSummary_(result) {
+  var supported = result.results.filter(function (r) { return r.status === 'supported'; });
+  var pending = result.results.filter(function (r) { return r.status !== 'supported'; });
+  var lines = ['【職缺對照】' + result.title];
+  if (supported.length) lines.push('履歷寫過（' + supported.length + '）：' + supported.map(function (r) { return r.requirement; }).join('、'));
+  if (pending.length) {
+    lines.push('想當面補充（' + pending.length + '）：' + pending.map(function (r) { return r.requirement; }).join('、'));
+    lines.push('建議面談問題：');
+    pending.forEach(function (r) { lines.push('• ' + r.question); });
+  }
+  lines.push('（以上為候選人本人提供的公開履歷，非第三方驗證）');
+  return Array.from(lines.join('\n')).slice(0, 1000).join('');
+}
+
 function jobMatchMessages_(result) {
   var supported = result.results.filter(function (r) { return r.status === 'supported'; });
   var pending = result.results.filter(function (r) { return r.status !== 'supported'; });
-  var total = 1 + (pending.length ? 1 : 0) + (supported.length ? 1 : 0), page = 0;
-  function text(value, size, color, bold, margin) {
-    var node = { type: 'text', text: String(value), size: size, color: color, weight: bold ? 'bold' : 'regular', wrap: true };
-    if (margin) node.margin = margin;
-    return node;
-  }
+  function chunks(list) { var out = []; for (var i = 0; i < list.length; i += JOB_CARD_ITEMS_) out.push(list.slice(i, i + JOB_CARD_ITEMS_)); return out; }
+  var pendingPages = chunks(pending), supportedPages = chunks(supported);
+  var total = 1 + pendingPages.length + supportedPages.length, page = 0;
   function tag(r) { return r.kind === 'plus' ? '（加分）' : ''; }
   function pill(value, background, color) {
-    return { type: 'box', layout: 'vertical', flex: 0, backgroundColor: background, cornerRadius: '6px', paddingAll: '4px', paddingStart: '8px', paddingEnd: '8px',
-      contents: [text(value, 'xs', color, true)] };
-  }
-  function button(label, data, primary) {
-    return { type: 'button', height: 'sm', style: primary ? 'primary' : 'secondary', color: primary ? '#23735B' : undefined,
-      action: { type: 'postback', label: label, data: data, displayText: label } };
+    return { type: 'box', layout: 'vertical', flex: 0, backgroundColor: background, cornerRadius: '6px', paddingAll: '3px', paddingStart: '8px', paddingEnd: '8px',
+      contents: [jobText_(value, 'xs', color, true)] };
   }
   function bubble(title, accent, contents, footer) {
     page++;
     var b = { type: 'bubble', size: 'mega',
-      header: { type: 'box', layout: 'vertical', paddingAll: '12px', backgroundColor: accent,
-        contents: [text(title + '・' + page + ' / ' + total, 'sm', '#FFFFFF', true)] },
-      body: { type: 'box', layout: 'vertical', paddingAll: '16px', spacing: 'sm', backgroundColor: '#FFFFFF', contents: contents } };
-    if (footer) b.footer = { type: 'box', layout: 'vertical', spacing: 'sm', paddingAll: '12px', backgroundColor: '#FFFFFF', contents: footer };
+      header: { type: 'box', layout: 'vertical', paddingAll: '10px', backgroundColor: accent,
+        contents: [jobText_(title + '・' + page + ' / ' + total, 'sm', '#FFFFFF', true)] },
+      body: { type: 'box', layout: 'vertical', paddingAll: '14px', spacing: 'xs', backgroundColor: '#FFFFFF', contents: contents } };
+    if (footer) b.footer = { type: 'box', layout: 'vertical', spacing: 'sm', paddingAll: '10px', paddingTop: '0px', backgroundColor: '#FFFFFF', contents: footer };
     return b;
   }
-  function separator() { return { type: 'separator', margin: 'lg', color: '#E3E9E4' }; }
+  function separator() { return { type: 'separator', margin: 'md', color: '#E3E9E4' }; }
+  function suffix(i, list) { return list.length > 1 ? '（' + (i + 1) + '/' + list.length + '）' : ''; }
 
   // 1. 總覽：先讓對方核對 AI 抽出的條件是否正確，再看結果。
-  var headline = pending.length ? '這份職缺的 ' + result.results.length + ' 項條件，我的履歷寫過 ' + supported.length + ' 項，另外 ' + pending.length + ' 項想當面跟你聊。' :
-    '這份職缺的 ' + result.results.length + ' 項條件，我的履歷都有寫到，歡迎挑一項深入問我。';
-  var overview = [text(result.title, 'lg', '#143D35', true), text(headline, 'sm', '#31483D', false, 'sm'),
-    { type: 'box', layout: 'horizontal', spacing: 'sm', margin: 'md', contents: [
+  var headline = pending.length ? '我的履歷寫過 ' + supported.length + ' 項，另外 ' + pending.length + ' 項想當面跟你聊。' :
+    '這 ' + result.results.length + ' 項我的履歷都有寫到，歡迎挑一項深入問我。';
+  var overview = [jobText_(result.title, 'lg', '#143D35', true), jobText_(headline, 'sm', '#31483D', false),
+    { type: 'box', layout: 'horizontal', spacing: 'sm', margin: 'sm', contents: [
       pill('寫過 ' + supported.length, '#E3F1E8', '#1E6B4F'), pill('想當面聊 ' + pending.length, '#FBF0DC', '#8A5300'), { type: 'filler' }] }];
   result.results.forEach(function (r, i) {
     var ok = r.status === 'supported';
-    overview.push({ type: 'box', layout: 'horizontal', spacing: 'sm', margin: i ? 'sm' : 'lg', contents: [
-      text(ok ? '✓' : '?', 'sm', ok ? '#1E6B4F' : '#B45309', true), { type: 'box', layout: 'vertical', flex: 9, contents: [
-        text(r.requirement + tag(r), 'sm', '#22332B', false)] }] });
+    overview.push({ type: 'box', layout: 'horizontal', spacing: 'sm', margin: i ? 'xs' : 'md', contents: [
+      jobText_(ok ? '✓' : '?', 'sm', ok ? '#1E6B4F' : '#B45309', true), { type: 'box', layout: 'vertical', flex: 9, contents: [
+        jobText_(r.requirement + tag(r), 'sm', '#22332B', false)] }] });
   });
-  overview.push(separator(), text('以上是我自己履歷裡寫的內容，不是第三方驗證，歡迎面談時直接確認。沒寫到不代表我不會；這也不是評分或錄取判斷。', 'xs', '#53635E', false, 'md'));
-  if (result.skipped) overview.push(text('有 ' + result.skipped + ' 項與職務無關的條件（如年齡、性別），我就不比對了。', 'xs', '#53635E', false, 'sm'));
-  if (result.recorded) overview.push(text('沒寫到的 ' + result.recorded + ' 項我已經記下來，之後會補充說明。', 'xs', '#53635E', false, 'sm'));
-  var bubbles = [bubble('職缺對照', '#143D35', overview, [button('留下邀約', 'invite:start', true),
-    { type: 'box', layout: 'horizontal', spacing: 'sm', contents: [button('換一份職缺', 'job:start'), button('回首頁', 'nav:home')] }])];
+  var notes = ['以上是我自己履歷寫的內容，不是第三方驗證；沒寫到不代表我不會，也不是評分。'];
+  if (result.skipped) notes.push('有 ' + result.skipped + ' 項與職務無關的條件（如年齡、性別），我就不比對了。');
+  if (result.recorded) notes.push('沒寫到的 ' + result.recorded + ' 項我已經記下來，之後會補充說明。');
+  overview.push(separator(), jobText_(notes.join('\n'), 'xxs', '#687770', false, 'sm'));
+  var bubbles = [bubble('職缺對照', '#143D35', overview, [jobButton_('留下邀約', 'invite:start', true),
+    { type: 'box', layout: 'horizontal', spacing: 'sm', contents: [
+      { type: 'button', height: 'sm', style: 'secondary', action: { type: 'clipboard', label: '📋 複製摘要', clipboardText: jobMatchSummary_(result) } },
+      jobButton_('換一份職缺', 'job:start')] }])];
 
-  // 2. 想當面補充的：對方最需要的行動項目，放在第二張。
-  if (pending.length) {
-    var pendingBody = pending.reduce(function (list, r, i) {
+  // 2. 想當面補充的：對方最需要的行動項目，放在第二張；「補充後通知我」放在最後一張待補充卡。
+  pendingPages.forEach(function (items, p) {
+    var body = items.reduce(function (list, r, i) {
       if (i) list.push(separator());
-      list.push(text(r.requirement + tag(r), 'md', '#143D35', true, i ? 'lg' : null), text(r.explanation, 'xs', '#687770', false),
-        { type: 'box', layout: 'vertical', margin: 'sm', backgroundColor: '#FBF3E2', cornerRadius: '8px', paddingAll: '10px',
-          contents: [text('你可以問我：', 'xs', '#8A5300', true), text(r.question, 'sm', '#6B3F02', false)] });
+      list.push(jobText_(r.requirement + tag(r), 'sm', '#143D35', true, i ? 'md' : null));
+      if (r.explanation && r.explanation !== '履歷裡沒有寫到這項。') list.push(jobText_(r.explanation, 'xxs', '#687770', false));
+      list.push({ type: 'box', layout: 'vertical', margin: 'xs', backgroundColor: '#FBF3E2', cornerRadius: '8px', paddingAll: '8px',
+        contents: [jobText_('你可以問我：' + r.question, 'xs', '#6B3F02', false)] });
       return list;
     }, []);
-    if (result.watchOffer) pendingBody.push(separator(), text('不想等到面談？按「補充後通知我」，我把這些補充到履歷後，會在 LINE 告訴你。為此會保存你的 LINE 識別碼，通知完成或 30 天後刪除。', 'xs', '#687770', false, 'md'));
-    bubbles.push(bubble('這些我想當面補充', '#8A5300', pendingBody,
-      result.watchOffer ? [button('🔔 補充後通知我', 'job:watch:' + result.watchOffer, true)] : null));
-  }
+    var last = p === pendingPages.length - 1, footer = null;
+    if (last && result.watchOffer) {
+      body.push(separator(), jobText_('按下才會保存你的 LINE 識別碼，補充後通知你，通知完成或 30 天後刪除。', 'xxs', '#687770', false, 'sm'));
+      footer = [jobButton_('🔔 補充後通知我', 'job:watch:' + result.watchOffer, true)];
+    }
+    bubbles.push(bubble('這些我想當面補充' + suffix(p, pendingPages), '#8A5300', body, footer));
+  });
 
-  // 3. 我履歷寫過的：附已核對的原文；「問我這項」送出一般問題，交給 v2 問答與引用驗證接續回答。
-  if (supported.length) bubbles.push(bubble('我履歷寫過的', '#1E6B4F', supported.reduce(function (list, r, i) {
-    if (i) list.push(separator());
-    var ask = Array.from('關於「' + r.requirement + '」，可以具體說說你做過什麼、成果如何嗎？').slice(0, 300).join('');
-    list.push(text(r.requirement + tag(r), 'md', '#143D35', true, i ? 'lg' : null),
-      { type: 'box', layout: 'vertical', margin: 'sm', backgroundColor: '#EEF5F0', cornerRadius: '8px', paddingAll: '10px',
-        contents: [text('「' + r.quote + '」', 'sm', '#31483D', false)] },
-      text('出處：' + r.sources.join('、'), 'xs', '#687770', false),
-      { type: 'button', height: 'sm', style: 'secondary', margin: 'sm', action: { type: 'message', label: '💬 問我這項', text: ask } });
-    return list;
-  }, [])));
+  // 3. 我履歷寫過的：附已核對的原文；「問我這項」接續 v2 問答與引用驗證。
+  supportedPages.forEach(function (items, p) {
+    bubbles.push(bubble('我履歷寫過的' + suffix(p, supportedPages), '#1E6B4F', items.reduce(function (list, r, i) {
+      if (i) list.push(separator());
+      list.push(jobText_(r.requirement + tag(r), 'sm', '#143D35', true, i ? 'md' : null), jobQuoteBox_(r), jobAskButton_(r.requirement));
+      return list;
+    }, [])));
+  });
 
   return [{ type: 'flex', altText: Array.from('職缺對照｜' + result.title + '｜寫過 ' + supported.length + ' 項・想當面聊 ' + pending.length + ' 項').slice(0, 300).join(''),
     quickReply: quickReply_(), contents: { type: 'carousel', contents: bubbles } }];
+}
+
+/** 補充後通知的卡片：列出新補充的原文，可直接「問我這項」或聯繫本人；整體只算一則推播。 */
+function jobFollowupMessage_(title, found, left) {
+  var body = [jobText_('你之前用職缺對照問過「' + title + '」，我已經補充到履歷了：', 'sm', '#31483D', false)];
+  found.forEach(function (r) {
+    body.push({ type: 'separator', margin: 'md', color: '#E3E9E4' }, jobText_('✓ ' + r.requirement, 'sm', '#143D35', true, 'md'), jobQuoteBox_(r), jobAskButton_(r.requirement));
+  });
+  if (left.length) body.push(jobText_('還在整理中：' + left.join('、'), 'xs', '#687770', false, 'md'));
+  body.push(jobText_('以上是我自己履歷寫的內容，歡迎面談時直接確認。', 'xxs', '#687770', false, 'sm'));
+  return { type: 'flex', altText: Array.from('我補充了「' + title + '」的 ' + found.length + ' 項條件').slice(0, 300).join(''),
+    contents: { type: 'bubble', size: 'mega',
+      header: { type: 'box', layout: 'vertical', paddingAll: '10px', backgroundColor: '#1E6B4F', contents: [jobText_('🔔 我補充了履歷', 'sm', '#FFFFFF', true)] },
+      body: { type: 'box', layout: 'vertical', paddingAll: '14px', spacing: 'xs', backgroundColor: '#FFFFFF', contents: body },
+      footer: { type: 'box', layout: 'vertical', paddingAll: '10px', paddingTop: '0px', backgroundColor: '#FFFFFF', contents: [jobButton_('聯繫本人', 'nav:contact', true)] } } };
+}
+
+/** 推播任意訊息；LINE 的 200／409 只表示平台已接受，不代表已讀。 */
+function linePushMessages_(to, messages, cfg, retryKey) {
+  var state = {};
+  try {
+    var response = UrlFetchApp.fetch('https://api.line.me/v2/bot/message/push', { method: 'post', contentType: 'application/json',
+      headers: { Authorization: 'Bearer ' + cfg.lineToken, 'X-Line-Retry-Key': retryKey },
+      payload: JSON.stringify({ to: to, messages: messages }), muteHttpExceptions: true });
+    var code = response.getResponseCode();
+    state.status = code === 200 || code === 409 ? 'sent' : code === 429 ? 'quota_or_rate_limit' : code >= 500 ? 'delivery_unknown' : 'rejected';
+    state.httpStatus = code;
+  } catch (_) { state.status = 'delivery_unknown'; }
+  return state;
 }
 
 /**
@@ -497,11 +565,7 @@ function notifyJobMatchFollowups_(cfg) {
         .filter(function (r) { return r.status === 'supported'; });
       if (!found.length) return;
       var left = w.requirements.filter(function (text) { return !found.some(function (r) { return r.requirement === text; }); });
-      var text = '你好！你之前用職缺對照問過「' + w.title + '」，我已經補充到履歷了：\n\n' + found.map(function (r) {
-        return '✓ ' + r.requirement + '\n「' + r.quote + '」（出處：' + r.sources.join('、') + '）';
-      }).join('\n\n') + (left.length ? '\n\n還在整理中：' + left.join('、') : '') +
-        '\n\n以上是我自己履歷裡寫的內容，歡迎面談時直接確認。想進一步聊聊，可以輸入「聯繫本人」。';
-      var state = sendOwnerLineText_(w.userId, Array.from(text).slice(0, 4500).join(''), cfg,
+      var state = linePushMessages_(w.userId, [jobFollowupMessage_(w.title, found, left)], cfg,
         retryKeyFrom_(w.id + ':' + found.map(function (r) { return r.requirement; }).join('|')));
       if (state.status === 'sent') delivered.push({ id: w.id, answered: found.map(function (r) { return r.requirement; }) });
       else safeLog_('JOB_WATCH_PUSH_' + String(state.status).toUpperCase());
