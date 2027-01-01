@@ -68,7 +68,6 @@ test('job match shows a checklist, unmentioned items with questions, verified qu
   assert.match(JSON.stringify(overview), /沒寫到的 3 項我已經記下來/);
   const buttons = JSON.stringify(overview.footer);
   for (const data of ['invite:start', 'job:start']) assert(buttons.includes(data), data);
-  assert(!buttons.includes('displayText'), 'v3 buttons do not echo their label into the chat');
   const copy = JSON.stringify(overview.footer).match(/"type":"clipboard","label":"📋 複製摘要","clipboardText":"([^"]+)"/);
   assert(copy, 'copy-summary clipboard button');
   const summary = JSON.parse('"' + copy[1] + '"');
@@ -106,10 +105,11 @@ test('a feedback write failure never blocks the job match result', () => {
   assert.match(raw, /想當面聊 3/); assert(!raw.includes('我已經記下來'));
 });
 
-test('ask-this buttons are silent postbacks answered by v2 Q&A', () => {
+test('ask-this buttons show the question and are answered by v2 Q&A', () => {
   const f = setup(); f.send('職缺對照'); const card = f.send(posting)[0], written = card.contents.contents[2];
-  const action = JSON.stringify(written).match(/"action":\{"type":"postback","label":"💬 問我這項","data":"(ask:[^"]+)"\}/);
-  assert(action, 'postback without displayText'); assert.equal(action[1], 'ask:熟悉 Python 自動化');
+  const action = JSON.stringify(written).match(/"action":\{"type":"postback","label":"💬 問我這項","data":"(ask:[^"]+)","displayText":"([^"]+)"\}/);
+  assert(action, 'ask postback'); assert.equal(action[1], 'ask:熟悉 Python 自動化');
+  assert.match(action[2], /^關於「熟悉 Python 自動化」，可以具體說說你做過什麼/, 'the chat still shows what was asked');
   const before = f.state.calls.filter(c => c.url.endsWith(':generateContent')).length;
   const reply = f.send(action[1], { post: true });
   const after = f.state.calls.filter(c => c.url.endsWith(':generateContent'));

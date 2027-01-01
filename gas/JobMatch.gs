@@ -331,13 +331,15 @@ function jobText_(value, size, color, bold, margin) {
 
 function jobButton_(label, data, primary) {
   return { type: 'button', height: 'sm', style: primary ? 'primary' : 'secondary', color: primary ? '#23735B' : undefined,
-    action: { type: 'postback', label: label, data: data } }; // 不帶 displayText：聊天室不重複一次按鈕文字，回饋來自 bot 的回覆。
+    action: { type: 'postback', label: label, data: data, displayText: label } };
 }
 
-/** 「問我這項」：postback 不在聊天室多送一句長問句；由 Webhook 轉成一般問題交給 v2 問答。 */
+/** 「問我這項」：聊天室照常顯示問句；實際問題由 Webhook 依 ask: 資料組成，交給 v2 問答。 */
 function jobAskButton_(requirement) {
+  var name = Array.from(requirement).slice(0, 60).join('');
   return { type: 'button', height: 'sm', style: 'secondary', margin: 'sm',
-    action: { type: 'postback', label: '💬 問我這項', data: 'ask:' + Array.from(requirement).slice(0, 60).join('') } };
+    action: { type: 'postback', label: '💬 問我這項', data: 'ask:' + name,
+      displayText: Array.from('關於「' + name + '」，可以具體說說你做過什麼、成果如何嗎？').slice(0, 300).join('') } };
 }
 
 /** 履歷原文框：原文與出處放在同一框內，少佔一行。 */
