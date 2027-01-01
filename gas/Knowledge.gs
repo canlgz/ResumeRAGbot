@@ -156,6 +156,10 @@ function chunkText_(text) {
 function syncKnowledgeBase() {
   requireOwner_();
   var result = syncKnowledgeBase_();
+  // v3：同步成功後，替按過「補充後通知我」的 HR 檢查是否有新補充；失敗不影響同步結果。
+  if (result && (result.status === 'ok' || result.status === 'unchanged')) {
+    try { result.jobFollowups = notifyJobMatchFollowups_(config_()); } catch (error) { safeLog_(errorCode_(error)); }
+  }
   console.log(JSON.stringify(result));
   return result;
 }

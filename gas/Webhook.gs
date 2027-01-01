@@ -117,10 +117,14 @@ function handleEvent_(event, cfg) {
   if (claim === 'busy') throw new Error('EVENT_BUSY');
   try {
     MESSAGE_TOPICS_ = [];
-    var messages, conversation = null, social = null, dialogueIntent = 'neutral', startedAt = Date.now();
+    var messages, conversation = null, social = null, jobMatched = false, dialogueIntent = 'neutral', startedAt = Date.now();
     var text = event.type === 'message' && event.message && event.message.type === 'text' ? event.message.text : '';
     if (event.type === 'postback') text = event.postback && event.postback.data || '';
     text = typeof text === 'string' ? text.trim() : '';
+    // v3「問我這項」：postback 不在聊天室多送一句問句，這裡轉成一般問題交給 v2 問答。
+    var askMatch = event.type === 'postback' && /^ask:([^\n]{1,60})$/.exec(text), asked = askMatch ? askMatch[1] : null;
+    // 問句不預設一定有成果，履歷寫到什麼程度就答到什麼程度。
+    var askedQuestion = asked ? '請介紹你在「' + asked + '」方面的經驗。' : null;
     var prepared = null;
     if (cfg.enabled) {
       try {
@@ -130,6 +134,7 @@ function handleEvent_(event, cfg) {
       } catch (_) { MESSAGE_TOPICS_ = []; }
     }
     if (!cfg.enabled) messages = [textMessage_('履歷助理目前暫停服務，請稍後再試。')];
+    else if ((messages = handleJobMatch_(event, text, cfg, prepared))) { jobMatched = true; /* v3 職缺對照：職缺內容不進一般問答。 */ }
     else if ((messages = handleContact_(event, text, cfg, prepared))) { /* 聯繫與邀約不經 RAG。 */ }
     else if (/^(清除對話|重新開始|reset)$/i.test(text)) {
       clearConversation_(event.source.userId);
@@ -162,8 +167,8 @@ function handleEvent_(event, cfg) {
       try {
         var selected = /^work:([a-f0-9]{64})$/.exec(text);
         var selectedTopic = /^topic:([a-f0-9]{16})$/.exec(text);
-        var question = selected ? '請介紹這件作品的可見內容，以及履歷明確記載的本人角色。' : selectedTopic ? '請介紹所選主題的履歷內容。' : questions[text] || text;
-        conversation = answerLineConversation_(question, cfg, selected ? '詢問選定作品' : text,
+        var question = askedQuestion || (selected ? '請介紹這件作品的可見內容，以及履歷明確記載的本人角色。' : selectedTopic ? '請介紹所選主題的履歷內容。' : questions[text] || text);
+        conversation = answerLineConversation_(question, cfg, askedQuestion || (selected ? '詢問選定作品' : text),
           event.source.userId, selected && selected[1], /^(作品圖庫|作品集|gallery)$/i.test(text), selectedTopic && selectedTopic[1], prepared);
         messages = conversation.messages;
       }
@@ -173,9 +178,15 @@ function handleEvent_(event, cfg) {
         messages = [textMessage_(ragErrorMessage_(error))];
       }
     }
+    // 訪客用一般提問詢問職缺適配時，提示可以整份貼上做職缺對照（不多呼叫 AI）。
+    if (conversation && !asked && messages.length < 4 && !/^關於「/.test(text) &&
+        /職缺|職務|工作條件|JD|適合.{0,6}(?:工作|職位|職務|這份)|符合.{0,8}(?:條件|職)/i.test(text)) {
+      messages = messages.concat([textMessage_('💡 手上有職缺嗎？輸入「職缺對照」並貼上整份職缺，我會逐項對照我的履歷，也會列出可以當面問我的問題。')]);
+    }
     // 先有正確的內容／操作結果，再決定貼圖；錯誤、草稿及首頁不因裝飾多加一張。
     if (conversation) dialogueIntent = dialogueStickerIntent_(text, conversation);
-    else if (cfg.enabled && messages[0] && messages[0].type === 'flex' && (text === 'nav:contact' || contactIntent_(text))) dialogueIntent = 'contact';
+    // 職缺全文可能含「邀請面試」等字樣，不能因此替對照結果加上聯繫貼圖。
+    else if (cfg.enabled && !jobMatched && messages[0] && messages[0].type === 'flex' && (text === 'nav:contact' || contactIntent_(text))) dialogueIntent = 'contact';
     else if (messages[0] && /^邀約已存入/.test(messages[0].text || '')) dialogueIntent = 'invitation_received';
     var sticker = contextualSticker_(messages, dialogueIntent, event.source.userId);
     if (sticker) messages = messages.concat([sticker]);
