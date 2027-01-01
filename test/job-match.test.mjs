@@ -50,7 +50,7 @@ const draft = (f, user = 'hr-1') => f.gas.jobMatchDraft_(f.gas.jobMatchKey_(user
 test('job match shows a checklist, unmentioned items with questions, verified quotes, and no score', () => {
   const f = setup();
   const prompt = f.send('職缺對照');
-  assert.match(prompt[0].text, /貼上職缺內容/); assert.equal(prompt[0].quickReply.items[0].action.data, 'job:cancel');
+  assert.match(prompt[0].text, /^📋 把職缺貼給我吧！/); assert(Array.from(prompt[0].text).length < 120, 'short prompt for HR'); assert.equal(prompt[0].quickReply.items[0].action.data, 'job:cancel');
   assert(draft(f));
   const before = ai(f.state.calls).length;
   const messages = f.send(posting);

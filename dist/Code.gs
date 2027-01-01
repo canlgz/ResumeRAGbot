@@ -2472,8 +2472,8 @@ function jobMatchQuickReply_() {
 }
 
 function jobMatchPrompt_() {
-  var message = textMessage_('📋 職缺對照\n請直接貼上職缺內容（' + JOB_MATCH_LIMITS_.minLength + '–' + JOB_MATCH_LIMITS_.maxLength +
-    ' 字），例如職稱、工作內容、必要條件與加分條件。\n\n我會逐項對照我的公開履歷：寫過的附上履歷原文，沒寫到的列出你可以當面問我的問題。這不是評分，也不是錄取判斷。\n\n職缺內容會送至 Google Gemini 分析，只用於這次對照、不會保存；只有我履歷沒寫到的條件名稱會記下來，方便我之後補充。30 分鐘內有效，輸入「取消」可離開。');
+  // 給 HR 看的開頭只說「要做什麼、會得到什麼」；字數限制在貼錯時才提醒，完整資料說明在「隱私」指令。
+  var message = textMessage_('📋 把職缺貼給我吧！\n\n我會逐項對照我的履歷：寫過的附上原文，沒寫到的列出可以當面問我的問題。\n\n（職缺內容只用於這次 AI 對照，不會保存；輸入「取消」可離開）');
   message.quickReply = jobMatchQuickReply_();
   return [message];
 }
