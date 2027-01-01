@@ -123,7 +123,8 @@ function handleEvent_(event, cfg) {
     text = typeof text === 'string' ? text.trim() : '';
     // v3「問我這項」：postback 不在聊天室多送一句問句，這裡轉成一般問題交給 v2 問答。
     var askMatch = event.type === 'postback' && /^ask:([^\n]{1,60})$/.exec(text), asked = askMatch ? askMatch[1] : null;
-    var askedQuestion = asked ? '關於「' + asked + '」，可以具體說說你做過什麼、成果如何嗎？' : null;
+    // 問句不預設一定有成果，履歷寫到什麼程度就答到什麼程度。
+    var askedQuestion = asked ? '請介紹你在「' + asked + '」方面的經驗。' : null;
     var prepared = null;
     if (cfg.enabled) {
       try {

@@ -109,13 +109,13 @@ test('ask-this buttons show the question and are answered by v2 Q&A', () => {
   const f = setup(); f.send('職缺對照'); const card = f.send(posting)[0], written = card.contents.contents[2];
   const action = JSON.stringify(written).match(/"action":\{"type":"postback","label":"💬 問我這項","data":"(ask:[^"]+)","displayText":"([^"]+)"\}/);
   assert(action, 'ask postback'); assert.equal(action[1], 'ask:熟悉 Python 自動化');
-  assert.match(action[2], /^關於「熟悉 Python 自動化」，可以具體說說你做過什麼/, 'the chat still shows what was asked');
+  assert.equal(action[2], '請介紹你在「熟悉 Python 自動化」方面的經驗。', 'the chat still shows what was asked');
   const before = f.state.calls.filter(c => c.url.endsWith(':generateContent')).length;
   const reply = f.send(action[1], { post: true });
   const after = f.state.calls.filter(c => c.url.endsWith(':generateContent'));
   assert.equal(after.length - before, 1, 'one normal RAG answer, not a new job match');
   assert(!after.slice(before).some(c => isExtract(c) || isAssess(c)));
-  assert.match(JSON.parse(after.at(-1).body.contents[0].parts[0].text).question, /^關於「熟悉 Python 自動化」，可以具體說說你做過什麼/);
+  assert.equal(JSON.parse(after.at(-1).body.contents[0].parts[0].text).question, '請介紹你在「熟悉 Python 自動化」方面的經驗。');
   assert(!reply.some(m => /手上有職缺嗎/.test(m.text || '')), 'no job-match hint on ask-this answers');
   assert(!f.state.text.includes('ask:'), 'feedback never records the raw postback data');
 });

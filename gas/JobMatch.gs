@@ -339,7 +339,7 @@ function jobAskButton_(requirement) {
   var name = Array.from(requirement).slice(0, 60).join('');
   return { type: 'button', height: 'sm', style: 'secondary', margin: 'sm',
     action: { type: 'postback', label: '💬 問我這項', data: 'ask:' + name,
-      displayText: Array.from('關於「' + name + '」，可以具體說說你做過什麼、成果如何嗎？').slice(0, 300).join('') } };
+      displayText: Array.from('請介紹你在「' + name + '」方面的經驗。').slice(0, 300).join('') } };
 }
 
 /** 履歷原文框：原文與出處放在同一框內，少佔一行。 */
